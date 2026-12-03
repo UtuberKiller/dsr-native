@@ -832,7 +832,10 @@ int DecGetOutputBuffer(void* self, int index, void* buffer) {
         if (size_t(cap) < need_src) {
             if (!d->logged_convert) {
                 d->logged_convert = true;
-                LOGW(kTag, "decoded frame smaller than expected (%zu < %zu bytes)", size_t(cap), need_src);
+                LOGW(kTag,
+                     "decoded frame smaller than expected (%zu < %zu bytes; frame %dx%d, stride %d, slice height %d, "
+                     "crop %d,%d, buffer offset %zu)",
+                     size_t(cap), need_src, w, h, stride, slice, cl, ct, size_t(o.offset));
             }
             CopyToBuffer(buffer, p + o.offset, size_t(cap) > size_t(o.offset) ? std::min(size_t(o.size), size_t(cap) - size_t(o.offset)) : 0);
             return kOk;
