@@ -1,10 +1,14 @@
 #include "common/platform.h"
 
+#include <cmath>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
 #include <string>
+#include <thread>
+#include <vector>
 
 #if defined(__linux__)
 #include <pthread.h>
@@ -28,8 +32,10 @@ std::atomic<CreateUserFileFn> g_create{nullptr};
 namespace {
 #if defined(__ANDROID__)
 struct FastCores {
-    cpu_set_t set;
-    int count = 0;
+    cpu_set_t set;       // fast cores in use
+    cpu_set_t slow;      // the slowest kind
+    cpu_set_t left_out;  // fast cores fast_core_limit leaves unused
+    int count = 0, slow_count = 0, left_out_count = 0;
     std::string list;
 };
 const FastCores& GetFastCores() {
@@ -48,13 +54,39 @@ const FastCores& GetFastCores() {
             if (khz[cpu] > highest) highest = khz[cpu];
         }
         CPU_ZERO(&fc.set);
+        CPU_ZERO(&fc.slow);
+        CPU_ZERO(&fc.left_out);
         if (!lowest || lowest == highest) return;  // one kind of core: nothing to avoid
         for (int cpu = 0; cpu < 32; cpu++)
             if (khz[cpu] > lowest) {
                 CPU_SET(cpu, &fc.set);
                 fc.list += " " + std::to_string(cpu);
                 fc.count++;
+            } else if (khz[cpu] > 0) {
+                CPU_SET(cpu, &fc.slow);
+                fc.slow_count++;
             }
+        // fast_core_limit: the slowest of the fast cores are left out (unused) until `limit` remain.
+        const int limit = dsr::GetRuntime().config.fast_core_limit;
+        if (limit > 0 && fc.count > limit) {
+            while (fc.count > limit) {
+                int drop = -1;
+                for (int cpu = 0; cpu < 32; cpu++)
+                    if (CPU_ISSET(cpu, &fc.set) && (drop < 0 || khz[cpu] <= khz[drop])) drop = cpu;
+                CPU_CLR(drop, &fc.set);
+                CPU_SET(drop, &fc.left_out);
+                fc.left_out_count++;
+                fc.count--;
+            }
+            fc.list.clear();
+            for (int cpu = 0; cpu < 32; cpu++)
+                if (CPU_ISSET(cpu, &fc.set)) fc.list += " " + std::to_string(cpu);
+            std::string out;
+            for (int cpu = 0; cpu < 32; cpu++)
+                if (CPU_ISSET(cpu, &fc.left_out)) out += " " + std::to_string(cpu);
+            LOGI("platform", "fast_core_limit %d: fast cores%s used, CPUs%s left out (acting like a phone with %d fast "
+                 "cores)", limit, fc.list.c_str(), out.c_str(), limit);
+        }
     });
     return fc;
 }
@@ -65,6 +97,9 @@ struct Watched {
     pid_t tid;
     std::string who;
     int restores = 0;
+    // Back-off: the next check, and the wait after a restore the system undid at once or refused (see WatchAffinity).
+    std::chrono::steady_clock::time_point next_check{}, last_restore{}, calm_since{};
+    int backoff_ms = 0;
 };
 std::mutex g_watch_mutex;
 std::vector<Watched> g_watched;
@@ -162,14 +197,22 @@ void WatchAffinity() {
     const FastCores& fc = GetFastCores();
     // Checked 10 times a second: on the OnePlus 6T the system reset the affinity about once a second, so with
     // a one-second check the threads still spent much of their time on the efficiency cores.
-    int restored = 0, refused = 0;
+    // Back-off: some phones fight back. The 6T (Android 11) undid the restore again within a second, hundreds of times
+    // per 10 s, and more and more often refused it (the performance cores taken away from the app: thermal / core
+    // control), its threads moving every time. A thread whose restore was refused, or undone within a second, is
+    // left where the system put it for a while: 200 ms, doubling up to 5 s each time it happens again; after 10 s
+    // without a fight it is watched every 100 ms again.
+    constexpr int kMinBackoffMs = 200, kMaxBackoffMs = 5000;
+    using clock = std::chrono::steady_clock;
+    int restored = 0, refused = 0, backoffs = 0;
     std::string why;
     bool why_logged = false;
-    auto summary_at = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    auto summary_at = clock::now() + std::chrono::seconds(10);
     for (;;) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
         WaitWhilePaused();  // in the background the system moves threads as it likes: nothing to restore
         std::lock_guard<std::mutex> lk(g_watch_mutex);
+        const auto now = clock::now();
         pid_t refused_tid = 0;
         for (size_t i = 0; i < g_watched.size();) {
             Watched& w = g_watched[i];
@@ -179,26 +222,41 @@ void WatchAffinity() {
                 g_watched.erase(g_watched.begin() + long(i));
                 continue;
             }
-            if (!CPU_EQUAL(&cur, &fc.set)) {
-                const int r = sched_setaffinity(w.tid, sizeof(fc.set), &fc.set);
-                (r == 0 ? restored : refused)++;
-                if (r != 0 && !refused_tid) refused_tid = w.tid;
-                if (++w.restores <= 2)
-                    LOGI("platform", "%s (tid %d): CPU affinity reset by the system (%d CPUs allowed, cpuset %s), "
-                         "restored to CPUs%s: %s", w.who.c_str(), int(w.tid), CPU_COUNT(&cur),
-                         CpusetOf(w.tid).c_str(), fc.list.c_str(), r == 0 ? "ok" : "refused");
-            }
             i++;
+            if (now < w.next_check) continue;
+            if (CPU_EQUAL(&cur, &fc.set)) {
+                if (w.backoff_ms && now - w.calm_since > std::chrono::seconds(10)) w.backoff_ms = 0;
+                continue;
+            }
+            // Undone within a second of our last restore: the system is fighting it.
+            const bool fight = w.last_restore != clock::time_point{} && now - w.last_restore < std::chrono::seconds(1);
+            const int r = sched_setaffinity(w.tid, sizeof(fc.set), &fc.set);
+            (r == 0 ? restored : refused)++;
+            if (r != 0 && !refused_tid) refused_tid = w.tid;
+            if (++w.restores <= 2)
+                LOGI("platform", "%s (tid %d): CPU affinity reset by the system (%d CPUs allowed, cpuset %s), "
+                     "restored to CPUs%s: %s", w.who.c_str(), int(w.tid), CPU_COUNT(&cur), CpusetOf(w.tid).c_str(),
+                     fc.list.c_str(), r == 0 ? "ok" : "refused");
+            if (r == 0) w.last_restore = now;
+            if (r != 0 || fight) {
+                w.backoff_ms = w.backoff_ms ? std::min(w.backoff_ms * 2, kMaxBackoffMs) : kMinBackoffMs;
+                w.next_check = now + std::chrono::milliseconds(w.backoff_ms);
+                w.calm_since = w.next_check;
+                backoffs++;
+            }
         }
         if (refused_tid && !why_logged) why = WhyRefused(refused_tid), why_logged = true;
-        if (std::chrono::steady_clock::now() >= summary_at) {
+        if (now >= summary_at) {
             summary_at += std::chrono::seconds(10);
-            if (restored || refused)
+            if (restored || refused) {
+                int longest = 0;
+                for (const Watched& w : g_watched) longest = std::max(longest, w.backoff_ms);
                 LOGI("platform", "CPU affinity of the busy threads reset by the system and restored %d times in the "
-                     "last 10 s (%d refused: none of CPUs%s online/allowed); CPUs now: %s", restored, refused,
-                     fc.list.c_str(), CpuState().c_str());
+                     "last 10 s (%d refused: none of CPUs%s online/allowed; %d back-offs, longest now %d ms); CPUs now: %s",
+                     restored, refused, fc.list.c_str(), backoffs, longest, CpuState().c_str());
+            }
             if (refused && !why.empty()) LOGI("platform", "refused: %s", why.c_str());
-            restored = refused = 0;
+            restored = refused = backoffs = 0;
             why.clear();
             why_logged = false;
         }
@@ -222,7 +280,9 @@ int SetAllCores() {
     cpu_set_t all;
     CPU_ZERO(&all);
     const long n = sysconf(_SC_NPROCESSORS_CONF);
-    for (long c = 0; c < n && c < CPU_SETSIZE; c++) CPU_SET(c, &all);
+    const FastCores& fc = GetFastCores();
+    for (long c = 0; c < n && c < CPU_SETSIZE; c++)
+        if (!CPU_ISSET(c, &fc.left_out)) CPU_SET(c, &all);
     return sched_setaffinity(0, sizeof(all), &all);
 }
 #endif
@@ -233,6 +293,129 @@ void UseAllCores() {
     SetAllCores();  // best effort
 #endif
 }
+
+void ApplyCoreLimit() {
+#if defined(__ANDROID__)
+    if (GetFastCores().left_out_count > 0) SetAllCores();
+#endif
+}
+
+int UsableCpus() {
+    const int hw = int(std::max(1u, std::thread::hardware_concurrency()));
+#if defined(__ANDROID__)
+    return std::max(1, hw - GetFastCores().left_out_count);
+#else
+    return hw;
+#endif
+}
+
+int FastCoreCount() {
+#if defined(__ANDROID__)
+    return GetFastCores().count;
+#else
+    return 0;
+#endif
+}
+
+int SlowCoreCount() {
+#if defined(__ANDROID__)
+    return GetFastCores().slow_count;
+#else
+    return 0;
+#endif
+}
+
+bool LightHelpers() {
+    static const bool light = [] {
+        const int mode = dsr::GetRuntime().config.cpu_scaling;
+        const int fast = FastCoreCount(), slow = SlowCoreCount();
+        const bool l = mode == 2 || (mode == 0 && fast > 0 && fast <= 4 && slow > 0);
+        LOGI("platform", "helper threads: %s (cpu_scaling %d; %d fast cores, %d efficiency cores, %d CPUs usable)",
+             l ? "light: fewer, on the efficiency cores" : "full", mode, fast, slow, UsableCpus());
+        return l;
+    }();
+    return light;
+}
+
+bool UseSlowCores() {
+#if defined(__ANDROID__)
+    const FastCores& fc = GetFastCores();
+    if (fc.slow_count <= 0) return false;
+    return sched_setaffinity(0, sizeof(fc.slow), &fc.slow) == 0;
+#else
+    return false;
+#endif
+}
+
+namespace {
+std::mutex g_graph_mutex;
+constexpr int kGraphKeep = 512;
+float g_graph[2][kGraphKeep];
+uint64_t g_graph_n[2] = {0, 0};
+std::atomic<int64_t> g_graph_watched{0};
+int64_t GraphNow() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+}  // namespace
+void FrameGraphAdd(int series, float ms) {
+    if (series < 0 || series > 1) return;
+    std::lock_guard<std::mutex> lk(g_graph_mutex);
+    g_graph[series][g_graph_n[series]++ % kGraphKeep] = ms;
+}
+int FrameGraphCopy(int series, float* out, int max) {
+    g_graph_watched.store(GraphNow(), std::memory_order_relaxed);
+    if (series < 0 || series > 1 || !out || max <= 0) return 0;
+    std::lock_guard<std::mutex> lk(g_graph_mutex);
+    const uint64_t n = g_graph_n[series];
+    const int count = int(std::min<uint64_t>(n, uint64_t(std::min(max, kGraphKeep))));
+    for (int i = 0; i < count; i++) out[i] = g_graph[series][(n - count + i) % kGraphKeep];
+    return count;
+}
+bool FrameGraphWatched() { return GraphNow() - g_graph_watched.load(std::memory_order_relaxed) < 2'000'000'000; }
+
+namespace {
+std::mutex g_touch_mutex;
+std::vector<uint8_t> g_touch_atlas;
+int g_touch_aw = 0, g_touch_ah = 0, g_touch_vw = 1, g_touch_vh = 1;
+uint64_t g_touch_ver = 0;
+std::vector<float> g_touch_quads;
+std::atomic<int> g_touch_state{0};
+}  // namespace
+void SetTouchAtlas(const uint8_t* rgba, int w, int h) {
+    if (!rgba || w <= 0 || h <= 0) return;
+    std::lock_guard<std::mutex> lk(g_touch_mutex);
+    g_touch_atlas.assign(rgba, rgba + size_t(w) * size_t(h) * 4);
+    g_touch_aw = w;
+    g_touch_ah = h;
+    g_touch_ver++;
+}
+void SetTouchQuads(const float* quads, int count, int view_w, int view_h) {
+    std::lock_guard<std::mutex> lk(g_touch_mutex);
+    g_touch_quads.assign(quads, quads + (quads && count > 0 ? size_t(count) * 9 : 0));
+    g_touch_vw = std::max(1, view_w);
+    g_touch_vh = std::max(1, view_h);
+}
+uint64_t TakeTouchOverlay(uint64_t have, std::vector<uint8_t>* atlas, int* aw, int* ah, std::vector<float>* quads,
+                          int* view_w, int* view_h) {
+    std::lock_guard<std::mutex> lk(g_touch_mutex);
+    if (have != g_touch_ver) {
+        *atlas = g_touch_atlas;
+        *aw = g_touch_aw;
+        *ah = g_touch_ah;
+    }
+    *quads = g_touch_quads;
+    *view_w = g_touch_vw;
+    *view_h = g_touch_vh;
+    return g_touch_ver;
+}
+void SetTouchGpuState(int state) {
+    if (g_touch_state.exchange(state) != state)
+        LOGI("platform", "touch controls: %s", state > 0 ? "drawn by the renderer (GPU)"
+                                               : state < 0 ? "drawn by Android (the renderer cannot draw them)"
+                                                           : "not known yet");
+}
+int TouchGpuState() { return dsr::GetRuntime().config.touch_gpu ? g_touch_state.load() : -1; }
 
 void ReleaseInheritedPin() {
 #if defined(__ANDROID__)
@@ -299,6 +482,61 @@ double WaitWhilePaused(int grace_ms) {
     if (grace_ms > 0 && start - g_paused_at < std::chrono::milliseconds(grace_ms)) return 0;
     g_pause_cv.wait(lk, [] { return !g_paused.load(); });
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+}
+namespace {
+std::atomic<ShowNoticeFn> g_show_notice{nullptr};
+std::mutex g_rumble_mutex;
+std::condition_variable g_rumble_cv;
+float g_rumble[2] = {0, 0};
+uint64_t g_rumble_gen = 0;
+std::chrono::steady_clock::time_point g_rumble_sent_at[2];  // the game's last value for each side
+bool g_rumble_stale_logged = false;
+}
+void SetRumble(int side, float strength) {
+    if (side < 0 || side > 1) return;
+    strength = std::clamp(strength, 0.0f, 1.0f);
+    std::lock_guard<std::mutex> lk(g_rumble_mutex);
+    g_rumble_sent_at[side] = std::chrono::steady_clock::now();
+    if (std::fabs(g_rumble[side] - strength) < 1.0f / 64 && (strength > 0) == (g_rumble[side] > 0)) return;
+    g_rumble[side] = strength;
+    g_rumble_gen++;
+    g_rumble_cv.notify_all();
+}
+void WaitRumble(int timeout_ms, float* left, float* right) {
+    std::unique_lock<std::mutex> lk(g_rumble_mutex);
+    const uint64_t gen = g_rumble_gen;
+    g_rumble_cv.wait_for(lk, std::chrono::milliseconds(timeout_ms), [&] { return g_rumble_gen != gen; });
+    const bool paused = IsPaused();
+    // The game sends its rumble every frame while it lasts. One that stops sending with a value still on (a loading
+    // screen, a cutscene, its thread stopped) left the controller vibrating until the next rumble (Thor 15:30 log):
+    // a side the game has not sent to for half a second is still.
+    const auto now = std::chrono::steady_clock::now();
+    float v[2];
+    for (int i = 0; i < 2; i++) {
+        v[i] = paused ? 0 : g_rumble[i];
+        if (v[i] > 0 && now - g_rumble_sent_at[i] > std::chrono::milliseconds(500)) {
+            if (!g_rumble_stale_logged) {
+                g_rumble_stale_logged = true;
+                LOGI("platform", "vibration: the game stopped sending with rumble on (side %d, %.2f): stopped", i,
+                     v[i]);
+            }
+            g_rumble[i] = 0;
+            v[i] = 0;
+        }
+    }
+    *left = v[0];
+    *right = v[1];
+}
+void SetShowNotice(ShowNoticeFn fn) { g_show_notice.store(fn); }
+std::atomic<SaveSettingFn> g_save_setting{nullptr};
+void SetSaveSetting(SaveSettingFn fn) { g_save_setting.store(fn); }
+bool SaveSetting(const char* key, const char* value) {
+    SaveSettingFn fn = g_save_setting.load();
+    return fn && fn(key, value);
+}
+void ShowNotice(const char* text) {
+    LOGI("platform", "notice: %s", text);
+    if (ShowNoticeFn fn = g_show_notice.load()) fn(text);
 }
 void SetCreateUserFile(CreateUserFileFn fn) { g_create.store(fn); }
 int CreateUserFile(const char* name, const char* mime_type) {

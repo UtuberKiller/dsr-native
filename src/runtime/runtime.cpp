@@ -65,6 +65,8 @@ Runtime& GetRuntime() {
 bool LoadGame(const RuntimeConfig& cfg, std::string* err) {
     Runtime& rt = GetRuntime();
     rt.config = cfg;
+    // fast_core_limit: this thread and every game thread it starts stay off the left-out cores.
+    dsr::platform::ApplyCoreLimit();
     std::vector<uint8_t> file;
     const std::string exefs = cfg.game_dir + "/exefs/";
     if (!loader::ReadFile(exefs + "main", &file)) {

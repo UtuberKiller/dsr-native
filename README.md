@@ -1,42 +1,45 @@
 # dsr-native — Dark Souls Remastered (Switch) native loader for Android
 
+<img alt="Static Badge" src="https://img.shields.io/badge/Android-10%2B-green?logo=android"> <img alt="Static Badge" src="https://img.shields.io/badge/Adreno-6xx%20%7C%207xx%20%7C%208xx-brightgreen"> <img alt="Static Badge" src="https://img.shields.io/badge/Mali-In Progress-yellowgreen"> <img alt="Static Badge" src="https://img.shields.io/badge/Xclipse-Experimental-yellow"> [![GitHub Downloads](https://img.shields.io/github/downloads/kvse/dsr-native/total?color=blue)](https://github.com)
+
+
+
+
+
+
 Runs the game's original ARM64 code (`exefs/main`) directly on an ARM64 Android device.
 
 
 > [!IMPORTANT]
 > **No game files are included for obvious reasons. You must obtain a legal copy of the Nintendo Switch version of Dark Souls: Remastered on your own, I cannot help you with this step.**
 
-**NOTE: THE ASSISTANCE OF AI WAS HEAVILY USED DURING THIS PROJECT.**
 
 ## Status
 
-> [!IMPORTANT]
-> Mail GPU's not fully supported yet.
-
 Early development. Expect visual bugs and minor performance issues. Base v1.0.0 and Update v1.0.3 are supported.
 
-Tested with an AYN Thor, a OnePlus 6T, and MuMuPlayer using a 4:3 aspect ratio. Snapdragon chips should be fully supported along with Adreno 6xx, 7xx, and 8xx gpus.
-
+Tested with an AYN Thor, a OnePlus 6T, and MuMuPlayer using a 4:3 aspect ratio. Snapdragon chips are fully supported. Mali GPUs are mostly supported but still may experience issues. Xclipse and PowerVR GPUs have experimental support.
 
 
 
 ## How does it run?
 
-Tested areas have been the Undead Burg, Firelink Shrine, and the Undead Asylum. **>6GB of RAM Recommended** 
 
-> [!IMPORTANT]
+> [!NOTE]
 > Expect texture flickering and stuttering upon rendering in new areas. This will most likely happen the first time you load the game. Once loaded there should be no more glitching.
 
-Runs at the Switch's default resolution of 720p. 
 
-The game is very playable with a stable **60FPS** on a Snapdragon 8 Gen 2 or equivalent. Your mileage may vary with much older chips. Temps average around the **60c~** mark, and RAM usage is low.
+Runs at the Switch's default resolution of 720p. Most areas have been tested. **>6GB of RAM Recommended** 
 
-I have yet to test later areas in the game so don't expect performance to be entirely perfect.
+
+
+The game is very playable with a stable **60FPS** on a Snapdragon 8 Gen 2 or equivalent, without changing any graphics settings in any area in the game. Temps average around the **60c~** mark, and RAM usage is low. 
+
 
 ## Working features
 
 - [x] Working cutscenes and in-game rendering
-- [x] Full controller support
+- [x] Full controller support + rumble
 - [x] Working lighting
 - [x] Fully working audio, including NPC voice lines and sound effects
 - [x] Stable 60FPS (on my test device at least)
@@ -44,16 +47,19 @@ I have yet to test later areas in the game so don't expect performance to be ent
 - [x] On-screen touch controls
 - [x] Experimental different aspect ratio support without stretching game image
 - [x] User-selected game directory
-- [x] Floating GUI (Hold - and + buttons for one full second) with various settings such as FPS cap, aspect ratio, frame presentation, etc..
+- [x] Settings menu with various settings such as FPS cap, aspect ratio, frame presentation, etc.. 
 - [x] Custom driver support
 - [x] Render scale / Graphics options
 - [x] Several language options
+- [x] FSR 1 Support
 
 ## Roadmap
 
-- [ ] Higher quality audio patch
+- [ ] Mod support
 - [ ] Further performance optimizations
 - [ ] Support for more phone gpus and chipsets, specifically Mali GPUs
+- [ ] Better touch controls
+- [ ] Potential Dual-screen mod for AYN Thor / other dual-screen handhelds
 
 
 
@@ -90,7 +96,7 @@ Install the apk, launch it and give it permission to access files. Afterwards, s
 
 **Method 2**
 
-> [!IMPORTANT]
+> [!NOTE]
 > You must extract the games **romfs** and **exefs** files to play the game. Method 1 already does this for you but if you prefer to do it yourself you can use a program like Ryubing to extract the files.
 
 Install the APK, launch it and give it permission to access files to create the necessary folders, then choose a directory to search for the game files. 
@@ -108,6 +114,7 @@ Folder structure should look like this.
 
 - [ ] Cutscenes can sometimes still appear glitched
 - [ ] Cutscenes may appear stretched or odd while playing on a different aspect ratio.
+- [ ] Loading screen may randomly stall
 
 
 ## Issues
@@ -136,3 +143,5 @@ cmake -S . -B build-host && cmake --build build-host -j
 ```
 
 On x86 it maps/relocates/binds and prints the import coverage report. On an arm64 Linux machine `--run` executes the game the same way the APK does (useful for debugging HLE without a phone).
+
+## **NOTE: THE ASSISTANCE OF AI WAS HEAVILY USED DURING THIS PROJECT.**

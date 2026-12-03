@@ -4,7 +4,8 @@
 // returns an NVNcommandHandle) and submits handles to a queue. We record each command into a host
 // CmdList; EndRecording files the list under a new handle; nvnQueueSubmitCommands hands the lists to
 // the backend in order. Handles may be submitted many times; the oldest are dropped once there are
-// more than kMaxHandles (real NVN handles die when their command memory is reused anyway).
+// more than kMaxHandles (real NVN handles die when their command memory is reused anyway), except lists
+// used repeatedly and lists not used yet (see EndRecording).
 //
 // Every texture referenced by a command is captured by value (description + storage address) at
 // record time, so later Finalize/re-Initialize of the NVN object does not affect recorded work.
@@ -28,6 +29,7 @@
 #include <thread>
 #include <unordered_map>
 
+#include "hle/os/os.h"
 #include "common/log.h"
 #include "common/platform.h"
 #include "common/profiler.h"
@@ -43,6 +45,15 @@ constexpr const char* kTag = "nvn";
 // the game submits more than once (static command sets) are kept regardless (up to kMaxKept).
 constexpr size_t kMaxHandles = 512;
 constexpr size_t kMaxKept = 2048;
+// Lists not yet called or submitted when they would be dropped from the recent ones: recorded ahead for later use
+// (a per-frame list is submitted right after recording), kept apart up to this many.
+constexpr size_t kMaxUnused = 2048;
+// Upload lists (a staging buffer -> texture copy and little else) are kept apart, up to this many: the engine
+// records one when it creates a CPU-writable texture and calls it (CallCommands) whenever the CPU has written
+// the texture, possibly minutes later. The player's face texture is filled that way after the save loads; its
+// list had long been dropped from the recent ones, so the face stayed black.
+constexpr size_t kMaxUploads = 4096;
+constexpr size_t kMaxKeptUploads = 256;  // transfer lists called repeatedly (see EndRecording)
 
 // The game checks GetCommandMemoryUsed before submitting and skips buffers that report 0, so report a
 // plausible figure: an estimate of what real NVN would have written, reset when memory is (re)added.
@@ -63,6 +74,9 @@ std::unordered_map<uint64_t, std::shared_ptr<const CmdList>> g_handles;
 std::deque<uint64_t> g_handle_order;
 std::unordered_map<uint64_t, uint32_t> g_submit_counts;  // submissions per live handle
 std::deque<uint64_t> g_kept;                               // handles submitted twice or more
+std::deque<uint64_t> g_unused;                             // handles recorded ahead, not used yet (kMaxUnused)
+std::deque<uint64_t> g_uploads;                            // upload lists (see kMaxUploads)
+std::deque<uint64_t> g_kept_uploads;  // upload lists called repeatedly (see EndRecording)
 uint64_t g_next_handle = 1;
 
 GpuStats g_stats;
@@ -82,19 +96,47 @@ std::shared_ptr<const CmdList> FindHandle(uint64_t h) {
 // page faults included, showed up in profiles).
 std::mutex g_list_pool_mutex;
 std::vector<CmdList> g_list_pool;
-CmdList TakePooledList() {
+// The smallest pooled storage of at least `need` commands (none: an empty list). A pooled list that was too
+// small used to be taken and then grown by reserve(): its old storage was freed on the game's recording thread,
+// and freeing a few MB (munmap of pages in use) took that thread 10-12 ms: a skipped frame (profile of an AYN
+// Thor traversal: main+0x70a280 in munmap via BeginRecording).
+CmdList TakePooledList(size_t need) {
     std::lock_guard<std::mutex> lk(g_list_pool_mutex);
-    if (g_list_pool.empty()) return {};
-    CmdList v = std::move(g_list_pool.back());
+    size_t best = SIZE_MAX;
+    for (size_t i = 0; i < g_list_pool.size(); i++)
+        if (g_list_pool[i].capacity() >= need &&
+            (best == SIZE_MAX || g_list_pool[i].capacity() < g_list_pool[best].capacity()))
+            best = i;
+    if (best == SIZE_MAX) return {};
+    CmdList v = std::move(g_list_pool[best]);
+    g_list_pool[best] = std::move(g_list_pool.back());
     g_list_pool.pop_back();
     return v;
 }
+// Background thread only (the reaper): clearing runs the commands' destructors, and storage that is not kept is
+// freed here.
 void ReturnPooledList(CmdList&& v) {
     v.clear();
     if (v.capacity() < 256) return;  // small storage is not worth keeping (recordings reserve what they need)
-    std::lock_guard<std::mutex> lk(g_list_pool_mutex);
-    if (g_list_pool.size() < 32) g_list_pool.push_back(std::move(v));
+    CmdList evicted;
+    {
+        std::lock_guard<std::mutex> lk(g_list_pool_mutex);
+        if (g_list_pool.size() < 32) {
+            g_list_pool.push_back(std::move(v));
+            return;
+        }
+        // Full: the larger storage stays (a recording needs room for its previous size and a quarter more).
+        size_t smallest = 0;
+        for (size_t i = 1; i < g_list_pool.size(); i++)
+            if (g_list_pool[i].capacity() < g_list_pool[smallest].capacity()) smallest = i;
+        if (g_list_pool[smallest].capacity() < v.capacity()) {
+            evicted = std::move(g_list_pool[smallest]);
+            g_list_pool[smallest] = std::move(v);
+        }
+    }
+    // `evicted` (or `v`) is freed here, outside the lock.
 }
+void ReapList(const CmdList* l);
 
 // Lists are destroyed on a background thread: whichever thread drops the last reference (usually the game's
 // submit thread) only queues it. Destroying thousands of commands a frame was over half of that thread's time.
@@ -157,9 +199,14 @@ void BeginRecording(void* cb) {
     dsr::platform::PreferFastCores("game command recording thread");  // the game's MTR_* workers
     Recorder& r = RecorderOf(cb);
     r.recording = true;
-    r.cmds.clear();
-    if (r.cmds.capacity() == 0) r.cmds = TakePooledList();
-    if (r.cmds.capacity() < r.last_size) r.cmds.reserve(r.last_size + r.last_size / 4);  // no growth copies
+    const size_t need = r.last_size + r.last_size / 4;  // no growth copies
+    if (!r.cmds.empty() || (r.cmds.capacity() && r.cmds.capacity() < need)) {
+        // Storage that does not fit (or still holds commands) goes to the background thread: freed or pooled there.
+        ReapList(new CmdList(std::move(r.cmds)));
+        r.cmds = CmdList{};
+    }
+    if (r.cmds.capacity() == 0) r.cmds = TakePooledList(need);
+    if (r.cmds.capacity() < need) r.cmds.reserve(need);  // empty: nothing is copied or freed
     r.control_used += kControlBytesPerRecording;
     g_begin_count++;
     // The bound sampler pool is command buffer state: a recording that does not bind one again still uses it.
@@ -175,6 +222,20 @@ void AddControlMemory(void* cb, void*, size_t) { RecorderOf(cb).control_used = 0
 // Field reads only: Table::Copy would copy the whole recorder, every command recorded so far included.
 size_t GetCommandMemoryUsed(const void* cb) { return RecorderOf(const_cast<void*>(cb)).command_used; }
 size_t GetControlMemoryUsed(const void* cb) { return RecorderOf(const_cast<void*>(cb)).control_used; }
+// Transfer lists: a few commands with a copy among them. Kept apart, like upload lists (kMaxUploads): the engine
+// records them once, when it creates the resource, and calls them (CallCommands) whenever it needs the transfer,
+// possibly much later. Besides texture uploads (a staging buffer -> texture), the light adaptation's read-back
+// (the 16x16 exposure texture -> a CPU-readable pool, read by the game's exposure reader): recorded at start-up,
+// first called ~14 s later, by then dropped from the recent lists ("handle 6 / 8 is no longer known"), so the reader
+// read 0, fell back to its default and the auto exposure never worked: the picture too dark (Thor 18:34 log).
+bool IsUploadList(const CmdList& l) {
+    if (l.empty() || l.size() > 8) return false;
+    for (const Cmd& c : l)
+        if (c.type == CmdType::CopyBufferToTexture || c.type == CmdType::CopyTextureToBuffer ||
+            c.type == CmdType::CopyTexture || c.type == CmdType::CopyBufferToBuffer)
+            return true;
+    return false;
+}
 uint64_t EndRecording(void* cb) {
     Recorder& r = RecorderOf(cb);
     r.last_size = r.cmds.size();
@@ -184,7 +245,7 @@ uint64_t EndRecording(void* cb) {
         CmdList exact;
         exact.reserve(r.cmds.size());
         for (Cmd& c : r.cmds) exact.push_back(std::move(c));
-        ReturnPooledList(std::move(r.cmds));
+        ReapList(new CmdList(std::move(r.cmds)));  // the moved-from commands and the big storage: freed or pooled there
         r.cmds = std::move(exact);
     }
     std::shared_ptr<const CmdList> list(new CmdList(std::move(r.cmds)), ReapList);
@@ -193,7 +254,33 @@ uint64_t EndRecording(void* cb) {
     g_end_count++;
     std::lock_guard<std::mutex> lk(g_handle_mutex);
     uint64_t h = g_next_handle++;
+    const bool upload = IsUploadList(*list);
     g_handles.emplace(h, std::move(list));
+    if (upload) {  // kept apart, for as long as the game may call it
+        g_uploads.push_back(h);
+        while (g_uploads.size() > kMaxUploads) {
+            const uint64_t old = g_uploads.front();
+            g_uploads.pop_front();
+            // A transfer list the game calls again and again (the light adaptation's read-back, recorded at start-up
+            // and called every frame) is not a one-off upload: the oldest by recording, it was the first dropped
+            // once 4096 texture uploads had been recorded after it (Samsung A15 log 12-03 12:54:57, two minutes in:
+            // "handle 6 / 8 is no longer known"; the auto exposure stopped, and after a renderer restart the picture
+            // stayed black). Kept in a list of its own.
+            auto sc = g_submit_counts.find(old);
+            if (sc != g_submit_counts.end() && sc->second >= 2) {
+                g_kept_uploads.push_back(old);
+                while (g_kept_uploads.size() > kMaxKeptUploads) {
+                    g_handles.erase(g_kept_uploads.front());
+                    g_submit_counts.erase(g_kept_uploads.front());
+                    g_kept_uploads.pop_front();
+                }
+                continue;
+            }
+            g_handles.erase(old);
+            if (sc != g_submit_counts.end()) g_submit_counts.erase(sc);
+        }
+        return h;
+    }
     g_handle_order.push_back(h);
     while (g_handle_order.size() > kMaxHandles) {
         const uint64_t old = g_handle_order.front();
@@ -201,6 +288,15 @@ uint64_t EndRecording(void* cb) {
         auto sc = g_submit_counts.find(old);
         if (sc != g_submit_counts.end() && sc->second >= 2) {
             g_kept.push_back(old);  // reused: keep
+            continue;
+        }
+        if (sc == g_submit_counts.end()) {  // never called or submitted yet: recorded for later use, keep
+            g_unused.push_back(old);
+            while (g_unused.size() > kMaxUnused) {
+                const uint64_t u = g_unused.front();
+                g_unused.pop_front();
+                if (!g_submit_counts.count(u)) g_handles.erase(u);  // used meanwhile: in g_kept or still referenced
+            }
             continue;
         }
         if (sc != g_submit_counts.end()) g_submit_counts.erase(sc);
@@ -220,14 +316,30 @@ bool IsRecording(const void* cb) { return RecorderOf(const_cast<void*>(cb)).reco
 // game's render thread a large share of its time.
 void CallCommands(void* cb, int n, const uint64_t* handles) {
     Recorder& r = RecorderOf(cb);
-    for (int i = 0; i < n; i++)
-        if (auto list = FindHandle(handles[i])) {
-            Cmd c;
-            c.type = CmdType::CallList;
-            c.obj = std::move(list);
-            r.cmds.push_back(std::move(c));
-            r.command_used += kBytesPerCommand;
+    for (int i = 0; i < n; i++) {
+        std::shared_ptr<const CmdList> list;
+        {
+            std::lock_guard<std::mutex> lk(g_handle_mutex);
+            auto it = g_handles.find(handles[i]);
+            if (it != g_handles.end()) {
+                list = it->second;
+                g_submit_counts[handles[i]]++;  // a use, like a submission (decides how long it is kept)
+            }
         }
+        if (!list) {
+            g_unknown_handles++;
+            static std::atomic<int> logged{0};
+            if (logged.fetch_add(1) < 8)
+                LOGW(kTag, "nvnCommandBufferCallCommands: handle %llu is no longer known (its commands are lost)",
+                     (unsigned long long)handles[i]);
+            continue;
+        }
+        Cmd c;
+        c.type = CmdType::CallList;
+        c.obj = std::move(list);
+        r.cmds.push_back(std::move(c));
+        r.command_used += kBytesPerCommand;
+    }
 }
 
 // A render target's view picks the mip level and array layer that is rendered into.
@@ -742,12 +854,16 @@ int SyncWait(const void* sync, uint64_t timeout_ns) {
     if (logged < 6 && logged++ < 6)
         LOGI(kTag, "nvnSyncWait(%p): %s", sync, !target ? "no pending work" : Queue().Completed() >= target ? "already done" : "waits");
     if (!target || Queue().Completed() >= target) return 0;
+    DSR_NOTE_WAIT("nvnSyncWait", sync);
+    os::BlockedScope blocked;
     WaitTimer wt{1};
     const auto timeout = timeout_ns >= uint64_t(INT64_MAX) ? std::chrono::nanoseconds::max()
                                                            : std::chrono::nanoseconds(int64_t(timeout_ns));
     return Queue().Wait(target, timeout) ? 1 : 2;
 }
-void QueueFinish(void* /*queue*/) {
+void QueueFinish(void* queue) {
+    DSR_NOTE_WAIT("nvnQueueFinish", queue);
+    os::BlockedScope blocked;
     WaitTimer wt{1};
     Queue().Wait(Queue().Submitted());
 }
@@ -894,7 +1010,10 @@ uint64_t GpuEnqueue(std::function<void()> task) { return Queue().Enqueue(std::mo
 void GpuWait(uint64_t seq) {
     if (Queue().Completed() >= seq) return;
     WaitTimer wt{0};
+    const auto t0 = std::chrono::steady_clock::now();
     Queue().Wait(seq);
+    dsr::profiler::NoteWait("render thread (present)",
+                            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
 }
 void TakeGameWaits(double* present_ms, double* sync_ms) {
     *present_ms = g_game_wait_ns[0].exchange(0) / 1e6;

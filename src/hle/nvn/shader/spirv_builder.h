@@ -16,6 +16,10 @@ namespace dsr::spv {
 
 using Id = uint32_t;
 
+// pvr_safe (settings.txt): plainer SPIR-V for drivers that crash compiling some legal constructs (PowerVR): no
+// debug names, no Invariant decoration, function variables zeroed by stores instead of initializers.
+inline bool g_safe_spirv = false;
+
 class Builder {
 public:
     // GLSL.std.450 opcodes used by the translator (avoids depending on the enum header's C++ form).
@@ -52,6 +56,7 @@ public:
         Emit(exec_modes_, SpvOpExecutionMode, w);
     }
     void Name(Id id, const char* name) {
+        if (g_safe_spirv) return;
         std::vector<uint32_t> w = {id};
         AppendString(w, name);
         Emit(debug_, SpvOpName, w);
@@ -146,7 +151,10 @@ public:
     // Function-local variables must be at the start of the first block; they go to a separate list.
     Id LocalVariable(Id ptr_type, Id initializer = 0) {
         Id id = NewId();
-        if (initializer)
+        if (initializer && g_safe_spirv) {
+            Emit(locals_, SpvOpVariable, {ptr_type, id, uint32_t(SpvStorageClassFunction)});
+            Emit(local_inits_, SpvOpStore, {id, initializer});
+        } else if (initializer)
             Emit(locals_, SpvOpVariable, {ptr_type, id, uint32_t(SpvStorageClassFunction), initializer});
         else
             Emit(locals_, SpvOpVariable, {ptr_type, id, uint32_t(SpvStorageClassFunction)});
@@ -208,6 +216,7 @@ public:
         Emit(fn, SpvOpFunction, {void_t, main_fn, uint32_t(SpvFunctionControlMaskNone), fn_t});
         Emit(fn, SpvOpLabel, {first_label});
         fn.insert(fn.end(), locals_.begin(), locals_.end());
+        fn.insert(fn.end(), local_inits_.begin(), local_inits_.end());
         fn.insert(fn.end(), body_.begin(), body_.end());
         Emit(fn, SpvOpFunctionEnd, {});
         add(fn);
@@ -256,6 +265,7 @@ private:
     std::map<std::vector<uint32_t>, Id> types_map_, composites_;
     std::map<Id, Id> nulls_;
     std::map<std::pair<Id, uint32_t>, Id> consts_;
+    std::vector<uint32_t> local_inits_;  // g_safe_spirv: the locals' initial values, stored first thing
     std::vector<uint32_t> capabilities_, imports_, entry_points_, exec_modes_, debug_, annotations_, types_, locals_,
         body_;
 };

@@ -10,9 +10,11 @@
 // Instance and physical-device level (vkGetInstanceProcAddr(instance, ...)).
 #define DSR_VK_INSTANCE_FUNCS(X)                  \
     X(vkEnumeratePhysicalDevices)                 \
+    X(vkDestroyInstance)                          \
     X(vkGetPhysicalDeviceProperties)              \
     X(vkGetPhysicalDeviceFeatures2)               \
     X(vkGetPhysicalDeviceFormatProperties)        \
+    X(vkGetPhysicalDeviceImageFormatProperties)   \
     X(vkGetPhysicalDeviceMemoryProperties)        \
     X(vkGetPhysicalDeviceQueueFamilyProperties)   \
     X(vkGetPhysicalDeviceSurfaceCapabilitiesKHR)  \
@@ -42,6 +44,8 @@
     X(vkCmdBlitImage)                \
     X(vkCmdClearAttachments)         \
     X(vkCmdClearColorImage)          \
+    X(vkCmdFillBuffer)               \
+    X(vkFreeCommandBuffers)          \
     X(vkCmdClearDepthStencilImage)   \
     X(vkCmdCopyBufferToImage)        \
     X(vkCmdCopyImage)                \
@@ -79,9 +83,22 @@
     X(vkCreateShaderModule)          \
     X(vkCreateSwapchainKHR)          \
     X(vkDestroyBuffer)               \
+    X(vkDestroyCommandPool)          \
+    X(vkDestroyDescriptorPool)       \
+    X(vkDestroyDescriptorSetLayout)  \
+    X(vkDestroyDevice)               \
+    X(vkDestroyFence)                \
     X(vkDestroyFramebuffer)          \
     X(vkDestroyImage)                \
     X(vkDestroyImageView)            \
+    X(vkDestroyPipeline)             \
+    X(vkDestroyPipelineCache)        \
+    X(vkDestroyPipelineLayout)       \
+    X(vkDestroyQueryPool)            \
+    X(vkDestroyRenderPass)           \
+    X(vkDestroySampler)              \
+    X(vkDestroySemaphore)            \
+    X(vkDestroyShaderModule)         \
     X(vkDestroySwapchainKHR)         \
     X(vkDeviceWaitIdle)              \
     X(vkEndCommandBuffer)            \

@@ -39,6 +39,9 @@ struct TranslateOptions {
     // texture slot 31 (a copy of the depth buffer) at their pixel are discarded. See vk_backend: depth written by
     // a fragment shader is not tested correctly by Adreno's hardware.
     int depth_test_func = 0;
+    // Texture slots sampled through a linear sampler whose texture the GPU cannot filter linearly (2D, one mip
+    // level): the shader blends the four nearest texels itself (the sampler is point-sampling).
+    uint32_t manual_filter_mask = 0;
     bool debug_outputs = false;
     uint32_t debug_slot = 2;
 };                                    // block offset 0 (fragment stage)

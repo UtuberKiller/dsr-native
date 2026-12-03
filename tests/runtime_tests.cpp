@@ -1,10 +1,15 @@
 // Self-contained tests for the loader and HLE runtime (no game files needed).
 // Portable tests run everywhere; ABI tests (x18 handling, thunks, setjmp) run only on arm64.
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <random>
+#include <string>
 #include <thread>
 #include <tuple>
 #include <vector>
@@ -15,14 +20,20 @@
 #include "hle/nvn/state.h"
 #include "hle/nvn/layout.h"
 #include "hle/nvn/shader/translator.h"
+#include "hle/nvn/shader/shader_disk_cache.h"
 #include "hle/registry.h"
+#include "hle/os/os.h"
 #include "loader/dynamic_thunks.h"
 #include "loader/nso.h"
 #include "loader/sha256.h"
 
 static int g_failures = 0;
+#include "hle/nvn/astc_encode.h"
+#include "hle/nvn/flat_map.h"
 #include "hle/nvn/etc_encode.h"
 #include "hle/nvn/parallel.h"
+#include "hle/nvn/bc_decode.h"
+#include "hle/nvn/tex_disk_cache.h"
 #include "runtime/cheat_vm.h"
 
 #define CHECK(cond)                                                              \
@@ -147,6 +158,21 @@ static void TestOsSync() {
         });
     for (auto& t : ts) t.join();
     CHECK(counter == 80000);
+
+    // Diagnostics: a thread blocked on a held mutex is listed with its wait (DumpGuestThreads must not crash).
+    lock(mutex);
+    std::atomic<bool> got_lock{false};
+    std::thread blocked([&] {
+        lock(mutex);
+        got_lock = true;
+        unlock(mutex);
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    dsr::hle::os::DumpGuestThreads("test");
+    CHECK(!got_lock);
+    unlock(mutex);
+    blocked.join();
+    CHECK(got_lock);
 
     // Event: auto-clear wakes exactly one waiter per signal.
     using EventInit = void (*)(void*, bool, int);
@@ -365,6 +391,32 @@ static void TestNvnCommands() {
         CHECK(SamplerById(5, spool_a).wrap[0] == 5 && SamplerById(5, spool_b).wrap[0] == 7);
     }
 
+    // An upload list (staging buffer -> texture) recorded at load time is still there to be called after
+    // many more recordings (the engine's CPU-writable textures: the player's face).
+    {
+        uint8_t cb4[256], cb5[256];
+        CopyRegion region{0, 0, 0, 16, 16, 1};
+        Nvn<void (*)(void*)>("nvnCommandBufferBeginRecording")(cb4);
+        Nvn<void (*)(void*, uint64_t, const void*, const void*, const CopyRegion*, int)>(
+            "nvnCommandBufferCopyBufferToTexture")(cb4, reinterpret_cast<uint64_t>(storage) + 0x300000, color, nullptr,
+                                                   &region, 0);
+        const uint64_t upload = Nvn<uint64_t (*)(void*)>("nvnCommandBufferEndRecording")(cb4);
+        for (int i = 0; i < 3000; i++) {
+            Nvn<void (*)(void*)>("nvnCommandBufferBeginRecording")(cb5);
+            Nvn<void (*)(void*)>("nvnCommandBufferDrawArrays")(cb5);
+            Nvn<uint64_t (*)(void*)>("nvnCommandBufferEndRecording")(cb5);
+        }
+        Nvn<void (*)(void*)>("nvnCommandBufferBeginRecording")(cb5);
+        Nvn<void (*)(void*, int, const uint64_t*)>("nvnCommandBufferCallCommands")(cb5, 1, &upload);
+        const uint64_t frame = Nvn<uint64_t (*)(void*)>("nvnCommandBufferEndRecording")(cb5);
+        be.executed.clear();
+        Nvn<void (*)(void*, int, const uint64_t*)>("nvnQueueSubmitCommands")(nullptr, 1, &frame);
+        int copies = 0;
+        if (be.executed.size() == 1)
+            ForEachCmd(be.executed[0], [&](const Cmd& c) { copies += c.type == CmdType::CopyBufferToTexture; });
+        CHECK(copies == 1);
+    }
+
     SetBackendForTesting(nullptr);
 }
 
@@ -432,6 +484,21 @@ static void TestShaderTranslator() {
     CHECK(f.ok && f.info.stage == Stage::Fragment && f.info.texture_mask == 0x1 && f.info.output_mask == 0x1);
     CHECK(f.ok && f.info.texture_dim[0] == TexDim::D2 && f.info.cbuf_mask == 0);  // the handle needs no buffer
     CHECK(f.ok && f.info.input_mask == 0x3);
+
+    // The same shader filtering slot 0 itself (a format the GPU cannot filter): four point samples of level 0,
+    // blended, with the image size queried.
+    TranslateOptions mf;
+    mf.manual_filter_mask = 1;
+    TranslateResult m = Translate(fs.data(), fs.size(), mf);
+    if (!m.ok) fprintf(stderr, "  fragment, filtered in the shader: %s\n", m.error.c_str());
+    CHECK(m.ok && m.info.texture_mask == 0x1 && m.spirv.size() > f.spirv.size());
+    auto count_op = [](const std::vector<uint32_t>& w, uint32_t op) {
+        int n = 0;
+        for (size_t i = 5; i < w.size() && (w[i] >> 16); i += w[i] >> 16) n += (w[i] & 0xffff) == op;
+        return n;
+    };
+    CHECK(m.ok && count_op(m.spirv, 88 /* OpImageSampleExplicitLod */) == 4 && count_op(m.spirv, 103 /* QuerySizeLod */) == 1);
+    CHECK(f.ok && count_op(f.spirv, 88) == 0);
 
     // A texture handle that does not come from the binding table is reported, not guessed.
     auto bad = MakeShader(5, 0xF, {Ipa(4, 0x80, 0, 255), TexB(0, 4, 4, 2, 0xF), kExit});
@@ -560,6 +627,219 @@ static void TestAbi() {
 
 // BC -> ETC2 re-encoding (GPUs without BC): blocks decode back close to the source (spec decoder), cut-out alpha is
 // kept exactly in the punch-through format (no individual mode there), and the work pool runs every task once.
+// ASTC encoder tests from pull request #47 (fernanfez00).
+// BC1 rewritten as ASTC 4x4 (TranscodeBc1ToAstc4x4): four-colour blocks match the BC1 decode within the
+// thirds' rounding; three-colour blocks go through the encoder (cut-outs stay transparent with punch-through,
+// index 3 stays opaque black without).
+// FlatMap (hle/nvn/flat_map.h): growth spread over later inserts must lose nothing; Clear, Retain and replacing
+// an entry that still sits in the old storage too.
+static void TestFlatMap() {
+    using dsr::hle::nvn::FlatMap;
+    struct Big {
+        uint64_t a, b;
+        uint32_t c;
+        bool d = false;
+    };
+    FlatMap<Big> m(16);
+    const uint64_t N = 200000;
+    for (uint64_t k = 1; k <= N; k++) {
+        m.Insert(k * 7919, Big{k, k * 3, uint32_t(k), false});
+        if (k % 997 == 0) {  // a replace, often of an entry still in the old storage
+            m.Insert((k / 2) * 7919, Big{k / 2, 0, 1, true});
+        }
+    }
+    CHECK(m.size() == N);
+    bool ok = true;
+    for (uint64_t k = 1; k <= N; k++) {
+        const Big* b = m.Find(k * 7919);
+        ok = ok && b && b->a == k;
+    }
+    CHECK(ok);
+    CHECK(!m.Find(12345678901ull));
+    m.Retain([](const Big& b) { return b.a % 2 == 0; });
+    CHECK(m.size() == N / 2);
+    CHECK(m.Find(2 * 7919) && !m.Find(3 * 7919));
+    m.Clear();
+    CHECK(m.size() == 0 && !m.Find(2 * 7919));
+    m.Insert(5, Big{5, 0, 0, false});
+    CHECK(m.size() == 1 && m.Find(5) && m.Find(5)->a == 5);
+    FlatMap<std::pair<uint32_t, uint32_t>> p(8);  // not a plain value: the constructed storage
+    for (uint32_t k = 1; k <= 5000; k++) p.Insert(k, {k, k + 1});
+    bool ok2 = true;
+    for (uint32_t k = 1; k <= 5000; k++) ok2 = ok2 && p.Find(k) && p.Find(k)->second == k + 1;
+    CHECK(ok2 && p.size() == 5000);
+    FlatMap<Big> copy = m;  // a copy keeps the entries
+    CHECK(copy.size() == 1 && copy.Find(5));
+    p = decltype(p){};
+    CHECK(p.size() == 0);
+}
+
+static void TestBc1ToAstc() {
+    using namespace dsr::hle::nvn;
+    const int W = 37, H = 29, BXN = (W + 3) / 4, BYN = (H + 3) / 4, STRIDE = BXN + 2;  // padded source rows
+    uint32_t seed = 5;
+    auto rnd = [&] { return (seed = seed * 1103515245u + 12345u) >> 16; };
+    std::vector<uint8_t> bc(size_t(STRIDE) * BYN * 8);
+    for (int b = 0; b < STRIDE * BYN; b++) {
+        uint16_t c0 = uint16_t(rnd()), c1 = uint16_t(rnd());
+        if (b % 5 != 0 && c0 <= c1) std::swap(c0, c1), c0 = c0 == c1 ? uint16_t(c0 | 1) : c0, c1 = c0 == c1 ? 0 : c1;
+        if (b % 5 == 0 && c0 > c1) std::swap(c0, c1);  // every fifth block: three-colour mode
+        const uint32_t idx = rnd() | rnd() << 16;
+        uint8_t* p = &bc[size_t(b) * 8];
+        p[0] = uint8_t(c0), p[1] = uint8_t(c0 >> 8), p[2] = uint8_t(c1), p[3] = uint8_t(c1 >> 8);
+        memcpy(p + 4, &idx, 4);
+    }
+    for (int punch = 0; punch < 2; punch++) {
+        std::vector<uint8_t> out(size_t(BXN) * BYN * 16), ref(size_t(STRIDE) * 4 * size_t(BYN) * 4 * 4);
+        const size_t encoded = TranscodeBc1ToAstc4x4(out.data(), bc.data(), STRIDE, BXN, BYN, punch != 0);
+        CHECK(encoded > 0 && encoded < size_t(BXN) * BYN / 3);
+        BcDecode(BcKind::BC1, bc.data(), STRIDE, BYN, ref.data(), STRIDE * 4, BYN * 4);
+        int max4 = 0;
+        bool ok = true;
+        for (int by = 0; by < BYN; by++)
+            for (int bx = 0; bx < BXN; bx++) {
+                const uint8_t* s = &bc[(size_t(by) * STRIDE + bx) * 8];
+                const bool four = (s[0] | s[1] << 8) > (s[2] | s[3] << 8);
+                uint8_t d[16][4];
+                ok = ok && DecodeAstc4x4Block(&out[(size_t(by) * BXN + bx) * 16], d);
+                for (int t = 0; t < 16; t++) {
+                    const uint8_t* r = &ref[((size_t(by) * 4 + t / 4) * STRIDE * 4 + bx * 4 + t % 4) * 4];
+                    if (four) {
+                        for (int c = 0; c < 3; c++) max4 = std::max(max4, std::abs(int(d[t][c]) - int(r[c])));
+                        ok = ok && d[t][3] == 255;
+                    } else {
+                        const int ri = (s[4 + t / 4] >> (2 * (t % 4))) & 3;
+                        if (ri == 3) ok = ok && (punch ? d[t][3] < 64 : d[t][3] == 255);
+                    }
+                }
+            }
+        CHECK(ok);
+        CHECK(max4 <= 3);
+    }
+}
+
+static void TestAstcEncode() {
+    using namespace dsr::hle::nvn;
+    CHECK(IsAstcEncodable(65) && IsAstcEncodable(72) && !IsAstcEncodable(73) && IsAstcEncodable(77) && IsAstcEncodable(78) && !IsAstcEncodable(79));
+    CHECK(AstcLevelBytes(37, 29, 1) == size_t(10) * 8 * 16 && AstcLevelBytes(1, 1, 1) == 16);
+    const int W = 37, H = 29;  // edges not on block boundaries
+    uint32_t seed = 11;
+    auto rnd = [&] { return (seed = seed * 1103515245u + 12345u) >> 16; };
+    // A BC1-like picture: every block has two colours (565-expanded) and texels at 0, 1/3, 2/3, 1 between them.
+    std::vector<uint8_t> pal(size_t(W) * H * 4);
+    for (int by = 0; by < (H + 3) / 4; by++)
+        for (int bx = 0; bx < (W + 3) / 4; bx++) {
+            int c0[3], c1[3];
+            for (int c = 0; c < 3; c++) {
+                const int a = int(rnd() & 31), b = int(rnd() & 31);
+                c0[c] = a << 3 | a >> 2;
+                c1[c] = b << 3 | b >> 2;
+            }
+            for (int y = 0; y < 4; y++)
+                for (int x = 0; x < 4; x++) {
+                    const int px = bx * 4 + x, py = by * 4 + y, i = int(rnd() & 3);
+                    if (px >= W || py >= H) continue;
+                    uint8_t* p = &pal[(size_t(py) * W + px) * 4];
+                    for (int c = 0; c < 3; c++)
+                        p[c] = uint8_t(i == 0 ? c0[c] : i == 3 ? c1[c] : i == 1 ? (2 * c0[c] + c1[c]) / 3 : (c0[c] + 2 * c1[c]) / 3);
+                    p[3] = 255;
+                }
+        }
+    // A smooth picture (as most art is) with a cut-out: texels of alpha 0 (black, as BC1 decodes them) in a pattern.
+    std::vector<uint8_t> cut(size_t(W) * H * 4);
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            uint8_t* p = &cut[(size_t(y) * W + x) * 4];
+            const bool hole = (x / 3 + y / 5) % 3 == 0;
+            p[0] = hole ? 0 : uint8_t(x * 6 + rnd() % 9);
+            p[1] = hole ? 0 : uint8_t(y * 8 + rnd() % 9);
+            p[2] = hole ? 0 : uint8_t(((x ^ y) & 8) ? 220 : 30);
+            p[3] = hole ? 0 : 255;
+        }
+    for (int run = 0; run < 4; run++) {  // runs 2, 3: the quick (preview) encode
+        const int mode = run & 1;
+        const bool quick = run >= 2;
+        const std::vector<uint8_t>& img = mode ? cut : pal;
+        const int bxn = (W + 3) / 4, byn = (H + 3) / 4;
+        std::vector<uint8_t> out(AstcLevelBytes(W, H, 1));
+        EncodeAstc4x4(out.data(), img.data(), W, H, 1, quick);
+        double se = 0;
+        long n = 0;
+        int alpha_wrong = 0;
+        bool understood = true;
+        for (int by = 0; by < byn; by++)
+            for (int bx = 0; bx < bxn; bx++) {
+                uint8_t d[16][4];
+                understood = understood && DecodeAstc4x4Block(&out[(size_t(by) * bxn + bx) * 16], d);
+                for (int y = 0; y < 4; y++)
+                    for (int x = 0; x < 4; x++) {
+                        const int sx = bx * 4 + x, sy = by * 4 + y;
+                        if (sx >= W || sy >= H) continue;
+                        const uint8_t* p = &img[(size_t(sy) * W + sx) * 4];
+                        const uint8_t* q = d[y * 4 + x];
+                        if ((p[3] >= 128) != (q[3] >= 128)) alpha_wrong++;
+                        if (p[3] >= 128)
+                            for (int c = 0; c < 3; c++) {
+                                const double e = double(q[c]) - p[c];
+                                se += e * e;
+                                n++;
+                            }
+                    }
+            }
+        CHECK(understood);
+        CHECK(alpha_wrong == 0);
+        CHECK(n > 0 && se / n < (mode ? 40.0 * 40.0 / 4 : 4.0 * 4.0) * (quick ? 3 : 1));  // palettes: PSNR ~36 dB; noisy cut-out picture: ~28 dB
+    }
+}
+
+// ASTC 6x6 / 8x8 and BC5 as luminance + alpha (settings astc_block, bc5_astc): every block is one this file's decoder
+// understands, sizes are as many bytes as 16 per block, and the pictures come back close to the source.
+static void TestAstcBlockSizes() {
+    using namespace dsr::hle::nvn;
+    CHECK(AstcBlockDim(6) == 6 && AstcBlockDim(8) == 8 && AstcBlockDim(5) == 4 && AstcBlockDim(0) == 4);
+    CHECK(AstcLevelBytes(37, 29, 1, 6) == size_t(7) * 5 * 16 && AstcLevelBytes(37, 29, 1, 8) == size_t(5) * 4 * 16);
+    CHECK(IsAstcLaEncodable(75) && !IsAstcLaEncodable(76) && !IsAstcLaEncodable(73));
+    const int W = 61, H = 45;
+    std::vector<uint8_t> rgba(size_t(W) * H * 4), rg(size_t(W) * H * 2);
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            uint8_t* p = &rgba[(size_t(y) * W + x) * 4];
+            p[0] = uint8_t(x * 4);
+            p[1] = uint8_t(y * 5);
+            p[2] = uint8_t(100 + ((x + y) & 7));
+            p[3] = 255;
+            rg[(size_t(y) * W + x) * 2] = uint8_t(128 + 100 * std::sin(x * 0.2) * std::cos(y * 0.15));
+            rg[(size_t(y) * W + x) * 2 + 1] = uint8_t(128 + 100 * std::cos(x * 0.1 + y * 0.12));
+        }
+    for (int bw : {4, 6, 8}) {
+        const int bxn = (W + bw - 1) / bw, byn = (H + bw - 1) / bw;
+        for (int la = 0; la < 2; la++) {
+            std::vector<uint8_t> out(AstcLevelBytes(W, H, 1, bw));
+            if (la) EncodeAstcLA(out.data(), rg.data(), W, H, 1, bw);
+            else EncodeAstc(out.data(), rgba.data(), W, H, 1, bw);
+            double se = 0, n = 0;
+            bool understood = true;
+            for (int by = 0; by < byn; by++)
+                for (int bx = 0; bx < bxn; bx++) {
+                    uint8_t d[64][4];
+                    understood = understood && DecodeAstcBlock(&out[(size_t(by) * bxn + bx) * 16], bw, d);
+                    for (int y = 0; y < bw; y++)
+                        for (int x = 0; x < bw; x++) {
+                            const int sx = bx * bw + x, sy = by * bw + y;
+                            if (sx >= W || sy >= H) continue;
+                            for (int c = 0; c < (la ? 2 : 3); c++) {
+                                const double e = double(d[y * bw + x][la ? (c ? 3 : 0) : c]) - (la ? rg[(size_t(sy) * W + sx) * 2 + c] : rgba[(size_t(sy) * W + sx) * 4 + c]);
+                                se += e * e;
+                                n++;
+                            }
+                        }
+                }
+            CHECK(understood);
+            CHECK(n > 0 && se / n < 20.0 * 20.0);  // smooth pictures: well above 22 dB even in 8x8 blocks
+        }
+    }
+}
+
 static void TestEtcEncode() {
     using namespace dsr::hle::nvn;
     const int W = 37, H = 29;  // edges not on block boundaries
@@ -574,15 +854,15 @@ static void TestEtcEncode() {
             p[2] = uint8_t(((x ^ y) & 8) ? 220 : 30);
             p[3] = ((x / 3 + y / 5) % 3 == 0) ? 0 : 255;
         }
-    for (int mode = 0; mode < 3; mode++) {
-        const bool punch = mode == 1, rgba = mode == 2;
+    for (int mode = 0; mode < 6; mode++) {  // 3..5: the quick (preview) encode
+        const bool punch = mode % 3 == 1, rgba = mode % 3 == 2, quick = mode >= 3;
         const int bpb = rgba ? 16 : 8, bxn = (W + 3) / 4, byn = (H + 3) / 4;
         std::vector<uint8_t> out(size_t(bxn) * byn * bpb);
         CHECK(out.size() == (rgba ? EtcRgba8LevelBytes(W, H, 1) : EtcLevelBytes(W, H, 1)));
         if (rgba)
-            EncodeEtc2Rgba8(out.data(), img.data(), W, H, 1);
+            EncodeEtc2Rgba8(out.data(), img.data(), W, H, 1, quick);
         else
-            EncodeEtc2Rgb(out.data(), img.data(), W, H, 1, punch);
+            EncodeEtc2Rgb(out.data(), img.data(), W, H, 1, punch, quick);
         double se = 0;
         long n = 0;
         int alpha_wrong = 0;
@@ -609,7 +889,8 @@ static void TestEtcEncode() {
                     }
             }
         CHECK(alpha_wrong == 0);
-        CHECK(n > 0 && se / n < 40.0 * 40.0 / 4);  // PSNR above ~28 dB on this noisy, hard-edged picture
+        // PSNR above ~28 dB on this noisy, hard-edged picture (quick: ~24 dB)
+        CHECK(n > 0 && se / n < (quick ? 64.0 * 64.0 / 4 : 40.0 * 40.0 / 4));
     }
     std::vector<int> hits(1000);
     WorkPool::Get().Run(hits.size(), [&](size_t i) { hits[i]++; });
@@ -648,6 +929,331 @@ public:
     }
 };
 }  // namespace
+
+// BC7 / BC6H software decoding (pull request #94): blocks written bit by bit from the format specification
+// (independently of the decoder's tables), decoded, compared with the specification's arithmetic.
+struct BitWriter {
+    uint8_t b[16] = {};
+    int pos = 0;
+    void Put(uint32_t v, int n) {
+        for (int i = 0; i < n; i++, pos++)
+            if ((v >> i) & 1) b[pos >> 3] |= uint8_t(1 << (pos & 7));
+    }
+};
+static int Interp(int a, int c, int w) { return (a * (64 - w) + c * w + 32) >> 6; }
+// The row-copy BcDecode against the earlier texel-by-texel one: random blocks of every kind, sizes with and without
+// edge blocks.
+// Game memory checks after pools are destroyed: only the destroyed memory stops being valid, whether the thread's
+// cache entries are carried over or the pool list is rebuilt (more removals than are kept pending).
+static void TestGuestRangeAfterDestroy() {
+    using dsr::hle::nvn::GuestRangeValid;
+    constexpr int kPools = 80;
+    constexpr size_t kSize = 0x1000;
+    alignas(4096) static uint8_t storage[kPools * kSize];
+    static uint8_t builders[kPools][64], pools[kPools][256];
+    for (int i = 0; i < kPools; i++) {
+        Nvn<void (*)(void*)>("nvnMemoryPoolBuilderSetDefaults")(builders[i]);
+        Nvn<void (*)(void*, void*, size_t)>("nvnMemoryPoolBuilderSetStorage")(builders[i], storage + i * kSize, kSize);
+        CHECK(Nvn<bool (*)(void*, const void*)>("nvnMemoryPoolInitialize")(pools[i], builders[i]));
+    }
+    auto at = [&](int i, size_t off = 0) { return uint64_t(reinterpret_cast<uintptr_t>(storage + i * kSize + off)); };
+    // Fill the cache with the whole block, then destroy pool 10.
+    for (int i = 0; i < kPools; i++) CHECK(GuestRangeValid(at(i, 16), 64));
+    CHECK(GuestRangeValid(at(0), kPools * kSize));
+    auto finalize = Nvn<void (*)(void*)>("nvnMemoryPoolFinalize");
+    finalize(pools[10]);
+    CHECK(GuestRangeValid(at(9, 16), 64));
+    CHECK(GuestRangeValid(at(11, 16), 64));
+    CHECK(!GuestRangeValid(at(10, 16), 64));
+    CHECK(!GuestRangeValid(at(9, 16), kSize));  // runs into the destroyed pool
+    CHECK(GuestRangeValid(at(30, 16), 64));
+    CHECK(GuestRangeValid(at(11), (kPools - 11) * kSize));
+    // Many more destroyed at once than are kept pending: the list is rebuilt.
+    for (int i = 20; i < kPools; i += 1)
+        if (i != 70) finalize(pools[i]);
+    CHECK(!GuestRangeValid(at(30, 16), 64));
+    CHECK(GuestRangeValid(at(70, 16), 64));
+    CHECK(GuestRangeValid(at(15, 16), 64));
+    CHECK(!GuestRangeValid(at(69, 16), 64));
+    finalize(pools[70]);
+    CHECK(!GuestRangeValid(at(70, 16), 64));
+    for (int i = 0; i < 20; i++)
+        if (i != 10) finalize(pools[i]);
+    CHECK(!GuestRangeValid(at(0, 16), 64));
+}
+
+static void TestBcDecodeRows() {
+    using dsr::hle::nvn::BcKind;
+    uint32_t seed = 12345;
+    auto rnd = [&] {
+        seed = seed * 1664525u + 1013904223u;
+        return uint8_t(seed >> 24);
+    };
+    const BcKind kinds[] = {BcKind::BC1, BcKind::BC2, BcKind::BC3, BcKind::BC4U, BcKind::BC4S, BcKind::BC5U,
+                            BcKind::BC5S, BcKind::BC6H_U, BcKind::BC6H_S, BcKind::BC7};
+    const int sizes[][2] = {{4, 4}, {16, 8}, {13, 7}, {1, 1}, {5, 9}, {64, 3}};
+    for (BcKind k : kinds)
+        for (auto& sz : sizes) {
+            const int w = sz[0], h = sz[1], bx = (w + 3) / 4, by = (h + 3) / 4;
+            const int bb = (k == BcKind::BC1 || k == BcKind::BC4U || k == BcKind::BC4S) ? 8 : 16;
+            std::vector<uint8_t> blocks(size_t(bx) * by * bb);
+            for (auto& v : blocks) v = rnd();
+            const size_t n = size_t(w) * h * dsr::hle::nvn::BcDecodedBytes(k);
+            std::vector<uint8_t> a(n + 64, 0xAB), b(n + 64, 0xAB);
+            dsr::hle::nvn::BcDecode(k, blocks.data(), bx, by, a.data(), w, h);
+            dsr::hle::nvn::BcDecodeReference(k, blocks.data(), bx, by, b.data(), w, h);
+            CHECK(a == b);  // the same texels, and nothing written past the image
+        }
+}
+static void TestBc7Bc6h() {
+    using dsr::hle::nvn::BcDecode;
+    using dsr::hle::nvn::BcKind;
+    static const int kW2[4] = {0, 21, 43, 64}, kW3[8] = {0, 9, 18, 27, 37, 46, 55, 64},
+                     kW4[16] = {0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64};
+    uint8_t out[16 * 8];
+    // BC7 mode 6: one subset, RGBA 7 bits + a p-bit per endpoint, 4-bit indices (texel 0: 3 bits).
+    {
+        const int e0[4] = {10, 100, 50, 127}, e1[4] = {120, 5, 90, 64}, p0 = 1, p1 = 0;
+        BitWriter w;
+        w.Put(1u << 6, 7);
+        for (int c = 0; c < 4; c++) {
+            w.Put(uint32_t(e0[c]), 7);
+            w.Put(uint32_t(e1[c]), 7);
+        }
+        w.Put(p0, 1);
+        w.Put(p1, 1);
+        int idx[16];
+        for (int i = 0; i < 16; i++) idx[i] = i == 0 ? 5 : (i * 7) & 15;
+        for (int i = 0; i < 16; i++) w.Put(uint32_t(idx[i]), i == 0 ? 3 : 4);
+        CHECK(w.pos == 128);
+        BcDecode(BcKind::BC7, w.b, 1, 1, out, 4, 4);
+        bool ok = true;
+        for (int i = 0; i < 16; i++)
+            for (int c = 0; c < 4; c++)
+                ok &= out[i * 4 + c] == Interp(e0[c] << 1 | p0, e1[c] << 1 | p1, kW4[idx[i]]);
+        CHECK(ok);
+    }
+    // BC7 mode 5: rotation 0, RGB 7 bits (expanded), alpha 8 bits, separate 2-bit colour and alpha indices.
+    {
+        const int e0[3] = {3, 64, 127}, e1[3] = {90, 0, 33}, a0 = 200, a1 = 17;
+        BitWriter w;
+        w.Put(1u << 5, 6);
+        w.Put(0, 2);
+        for (int c = 0; c < 3; c++) {
+            w.Put(uint32_t(e0[c]), 7);
+            w.Put(uint32_t(e1[c]), 7);
+        }
+        w.Put(a0, 8);
+        w.Put(a1, 8);
+        int ci[16], ai[16];
+        for (int i = 0; i < 16; i++) ci[i] = i == 0 ? 1 : i & 3, ai[i] = i == 0 ? 0 : (3 - (i & 3));
+        for (int i = 0; i < 16; i++) w.Put(uint32_t(ci[i]), i == 0 ? 1 : 2);
+        for (int i = 0; i < 16; i++) w.Put(uint32_t(ai[i]), i == 0 ? 1 : 2);
+        CHECK(w.pos == 128);
+        BcDecode(BcKind::BC7, w.b, 1, 1, out, 4, 4);
+        auto x7 = [](int v) { return v << 1 | v >> 6; };
+        bool ok = true;
+        for (int i = 0; i < 16; i++) {
+            for (int c = 0; c < 3; c++) ok &= out[i * 4 + c] == Interp(x7(e0[c]), x7(e1[c]), kW2[ci[i]]);
+            ok &= out[i * 4 + 3] == Interp(a0, a1, kW2[ai[i]]);
+        }
+        CHECK(ok);
+    }
+    // BC7 mode 1, partition 0 (texels in columns 2-3 are subset 1; anchors 0 and 15): RGB 6 bits + a shared
+    // p-bit per subset, 3-bit indices.
+    {
+        const int e[4][3] = {{1, 20, 63}, {40, 33, 0}, {63, 10, 5}, {7, 50, 31}}, pb[2] = {1, 0};
+        BitWriter w;
+        w.Put(1u << 1, 2);
+        w.Put(0, 6);
+        for (int c = 0; c < 3; c++)
+            for (int k = 0; k < 4; k++) w.Put(uint32_t(e[k][c]), 6);
+        w.Put(pb[0], 1);
+        w.Put(pb[1], 1);
+        int idx[16];
+        for (int i = 0; i < 16; i++) idx[i] = (i == 0 || i == 15) ? 3 : (i * 3) & 7;
+        for (int i = 0; i < 16; i++) w.Put(uint32_t(idx[i]), (i == 0 || i == 15) ? 2 : 3);
+        CHECK(w.pos == 128);
+        BcDecode(BcKind::BC7, w.b, 1, 1, out, 4, 4);
+        auto ep = [&](int k, int c) {
+            const int v = e[k][c] << 1 | pb[k / 2];
+            return v << 1 | v >> 6;
+        };
+        bool ok = true;
+        for (int i = 0; i < 16; i++) {
+            const int s = (i & 3) >= 2;
+            for (int c = 0; c < 3; c++) ok &= out[i * 4 + c] == Interp(ep(2 * s, c), ep(2 * s + 1, c), kW3[idx[i]]);
+            ok &= out[i * 4 + 3] == 255;
+        }
+        CHECK(ok);
+    }
+    // BC6H unsigned, mode 11 (bits 00011): one subset, 10-bit endpoints, no delta transform, 4-bit indices.
+    {
+        const int e0[3] = {0, 300, 1023}, e1[3] = {512, 1, 77};
+        BitWriter w;
+        w.Put(0x03, 5);
+        for (int c = 0; c < 3; c++) w.Put(uint32_t(e0[c]), 10);
+        for (int c = 0; c < 3; c++) w.Put(uint32_t(e1[c]), 10);
+        int idx[16];
+        for (int i = 0; i < 16; i++) idx[i] = i == 0 ? 6 : (i * 5) & 15;
+        for (int i = 0; i < 16; i++) w.Put(uint32_t(idx[i]), i == 0 ? 3 : 4);
+        CHECK(w.pos == 128);
+        BcDecode(BcKind::BC6H_U, w.b, 1, 1, out, 4, 4);
+        auto unq = [](int v) { return v == 0 ? 0 : v == 1023 ? 0xffff : ((v << 16) + 0x8000) >> 10; };
+        bool ok = true;
+        for (int i = 0; i < 16; i++) {
+            uint16_t h[4];
+            memcpy(h, out + i * 8, 8);
+            for (int c = 0; c < 3; c++) ok &= h[c] == uint16_t((Interp(unq(e0[c]), unq(e1[c]), kW4[idx[i]]) * 31) >> 6);
+            ok &= h[3] == 0x3c00;
+        }
+        CHECK(ok);
+    }
+    // Reserved BC7 mode (first byte 0): transparent black, not garbage.
+    {
+        uint8_t z[16] = {};
+        memset(out, 0xab, sizeof(out));
+        BcDecode(BcKind::BC7, z, 1, 1, out, 4, 4);
+        bool ok = true;
+        for (int i = 0; i < 64; i++) ok &= out[i] == 0;
+        CHECK(ok);
+    }
+}
+
+static void TestTexDiskCache() {
+    using dsr::hle::nvn::TexDiskCache;
+    char tmpl[] = "/tmp/dsr_tex_cache_XXXXXX";
+    const char* dir = mkdtemp(tmpl);
+    CHECK(dir != nullptr);
+    if (!dir) return;
+    const std::string d = dir;
+    std::mt19937 rng(1234);
+    struct Level { uint64_t key, tag; std::vector<uint8_t> data; };
+    std::vector<Level> levels;
+    for (int i = 0; i < 200; i++) {
+        Level l;
+        l.key = (uint64_t(rng()) << 32 | rng()) | 1;
+        l.tag = uint64_t(rng()) << 32 | rng();
+        l.data.resize(8 + rng() % 5000);
+        for (auto& b : l.data) b = uint8_t(rng());
+        levels.push_back(std::move(l));
+    }
+    {   // store, read back
+        TexDiskCache c;
+        c.Open(d, 64u << 20);
+        CHECK(c.Enabled());
+        for (auto& l : levels) c.Store(l.key, l.tag, l.data.data(), l.data.size());
+        c.Flush();
+        bool all = true;
+        for (auto& l : levels) {
+            std::vector<uint8_t> out(l.data.size());
+            all = all && c.Lookup(l.key, l.tag, out.data(), out.size()) && out == l.data;
+        }
+        CHECK(all);
+        std::vector<uint8_t> out(levels[0].data.size());
+        CHECK(!c.Lookup(levels[0].key, levels[0].tag ^ 1, out.data(), out.size()));      // other source blocks
+        CHECK(!c.Lookup(levels[0].key, levels[0].tag, out.data(), out.size() - 1));      // other size
+        CHECK(!c.Lookup(0x1234567, levels[0].tag, out.data(), out.size()));              // unknown key
+        CHECK(c.GetStats().entries == levels.size());
+    }
+    {   // a new run (new instance) finds everything again
+        TexDiskCache c;
+        c.Open(d, 64u << 20);
+        bool all = true;
+        for (auto& l : levels) {
+            std::vector<uint8_t> out(l.data.size());
+            all = all && c.Lookup(l.key, l.tag, out.data(), out.size()) && out == l.data;
+        }
+        CHECK(all);
+        // storing the same level again does not grow the files
+        const uint64_t before = c.GetStats().data_bytes;
+        for (auto& l : levels) c.Store(l.key, l.tag, l.data.data(), l.data.size());
+        c.Flush();
+        CHECK(c.GetStats().data_bytes == before);
+    }
+    {   // a flipped byte in the data file is a miss, not a wrong texture
+        FILE* f = fopen((d + "/tex_cache.dat").c_str(), "r+b");
+        CHECK(f != nullptr);
+        if (f) {
+            fseek(f, 3, SEEK_SET);   // inside the first stored level
+            int b = fgetc(f);
+            fseek(f, 3, SEEK_SET);
+            fputc(b ^ 0xff, f);
+            fclose(f);
+        }
+        TexDiskCache c;
+        c.Open(d, 64u << 20);
+        std::vector<uint8_t> out(levels[0].data.size());
+        CHECK(!c.Lookup(levels[0].key, levels[0].tag, out.data(), out.size()));
+        CHECK(c.GetStats().corrupt == 1);
+        std::vector<uint8_t> out1(levels[1].data.size());
+        CHECK(c.Lookup(levels[1].key, levels[1].tag, out1.data(), out1.size()) && out1 == levels[1].data);
+    }
+    {   // a half-written index entry and a data file cut short: loads what is intact
+        FILE* f = fopen((d + "/tex_cache.idx").c_str(), "ab");
+        CHECK(f != nullptr);
+        if (f) { const char junk[17] = {1}; fwrite(junk, 1, sizeof(junk), f); fclose(f); }
+        CHECK(truncate((d + "/tex_cache.dat").c_str(), 4000) == 0);
+        TexDiskCache c;
+        c.Open(d, 64u << 20);
+        const auto s = c.GetStats();
+        CHECK(s.entries > 0 && s.entries < levels.size());
+        struct stat st {};
+        CHECK(stat((d + "/tex_cache.idx").c_str(), &st) == 0 && (st.st_size - 16) % 40 == 0);
+        bool intact = true;
+        for (auto& l : levels) {   // whatever the index still lists is correct
+            std::vector<uint8_t> out(l.data.size());
+            if (c.Lookup(l.key, l.tag, out.data(), out.size())) intact = intact && out == l.data;
+        }
+        CHECK(intact);
+    }
+    {   // another codec revision: the old contents are discarded
+        FILE* f = fopen((d + "/tex_cache.idx").c_str(), "r+b");
+        CHECK(f != nullptr);
+        if (f) { fseek(f, 8, SEEK_SET); uint32_t rev = TexDiskCache::kCodecRevision + 1; fwrite(&rev, 4, 1, f); fclose(f); }
+        TexDiskCache c;
+        c.Open(d, 64u << 20);
+        CHECK(c.GetStats().entries == 0 && c.GetStats().data_bytes == 0);
+    }
+    {   // size limit: levels beyond it are dropped, and what fit is still readable
+        TexDiskCache c;
+        c.Open(d, 20000);
+        for (auto& l : levels) c.Store(l.key, l.tag, l.data.data(), l.data.size());
+        c.Flush();
+        const auto s = c.GetStats();
+        CHECK(s.data_bytes <= 20000 && s.dropped > 0 && s.entries > 0);
+    }
+    {   // several threads storing and reading at once
+        TexDiskCache c;
+        c.Open(d + "/missing_dir", 1u << 20);   // cannot be opened: stays off, calls are harmless
+        CHECK(!c.Enabled());
+        CHECK(!c.Lookup(1, 2, nullptr, 0));
+        c.Store(1, 2, nullptr, 0);
+        TexDiskCache c2;
+        c2.Open(d, 64u << 20);
+        std::atomic<int> bad{0};
+        std::vector<std::thread> ts;
+        for (int t = 0; t < 4; t++)
+            ts.emplace_back([&, t] {
+                for (size_t i = size_t(t); i < levels.size(); i += 4) {
+                    auto& l = levels[i];
+                    c2.Store(l.key, l.tag, l.data.data(), l.data.size());
+                    std::vector<uint8_t> out(l.data.size());
+                    if (c2.Lookup(l.key, l.tag, out.data(), out.size()) && out != l.data) bad++;
+                }
+            });
+        for (auto& t : ts) t.join();
+        c2.Flush();
+        CHECK(bad == 0);
+        for (auto& l : levels) {
+            std::vector<uint8_t> out(l.data.size());
+            CHECK(c2.Lookup(l.key, l.tag, out.data(), out.size()) && out == l.data);
+        }
+    }
+    unlink((d + "/tex_cache.dat").c_str());
+    unlink((d + "/tex_cache.idx").c_str());
+    rmdir(d.c_str());
+}
 
 static void TestCheats() {
     using namespace dsr::cheats;
@@ -729,9 +1335,55 @@ static void TestCheats() {
     CHECK(!Validate({0xE0000000}).empty());              // unknown type
 }
 
+// Translated shaders on disk: kept across opens, keyed, a torn last entry cut off, another build starts over.
+static void TestShaderDiskCache() {
+    using dsr::hle::nvn::shader::ShaderDiskCache;
+    using dsr::hle::nvn::shader::TranslateResult;
+    char path[] = "/tmp/dsr_shc_testXXXXXX";
+    const int tfd = mkstemp(path);
+    CHECK(tfd >= 0);
+    close(tfd);
+    ShaderDiskCache::Key k1{{1, 2, 3, 4, 5, 6, 7}}, k2{{1, 2, 3, 4, 5, 6, 8}};
+    TranslateResult r;
+    r.ok = true;
+    r.info.instruction_count = 42;
+    r.info.cbuf_mask = 5;
+    r.spirv = {0x07230203, 1, 2, 3, 4};
+    {
+        ShaderDiskCache c;
+        CHECK(c.Open(path, "abc", 0));
+        TranslateResult o;
+        CHECK(!c.Find(k1, &o));
+        c.Add(k1, r);
+        r.spirv.push_back(9);
+        c.Add(k2, r);
+        CHECK(c.Flush() == 2);
+        CHECK(c.Find(k1, &o) && o.spirv.size() == 5 && o.info.instruction_count == 42 && o.info.cbuf_mask == 5);
+    }
+    {
+        // A torn write after the two entries.
+        FILE* f = fopen(path, "ab");
+        CHECK(f);
+        fwrite("\x45\x58\x48\x53garbage", 1, 11, f);
+        fclose(f);
+        ShaderDiskCache c;
+        CHECK(c.Open(path, "abc", 0));
+        CHECK(c.Entries() == 2);
+        TranslateResult o;
+        CHECK(c.Find(k2, &o) && o.spirv.size() == 6 && o.spirv[5] == 9);
+    }
+    {
+        ShaderDiskCache c;
+        CHECK(c.Open(path, "abd", 0));
+        CHECK(c.Entries() == 0 && c.StartedOver());
+    }
+    unlink(path);
+}
+
 int main() {
     struct T { const char* name; void (*fn)(); } tests[] = {
         {"lz4", TestLz4},
+        {"shader_disk_cache", TestShaderDiskCache},
         {"sha256", TestSha256},
         {"standard_allocator", TestStandardAllocator},
         {"os_sync", TestOsSync},
@@ -740,6 +1392,14 @@ int main() {
         {"shader_translator", TestShaderTranslator},
         {"block_linear", TestBlockLinear},
         {"etc_encode", TestEtcEncode},
+        {"astc_encode", TestAstcEncode},
+        {"bc1_to_astc", TestBc1ToAstc},
+        {"flat_map", TestFlatMap},
+        {"astc_block_sizes", TestAstcBlockSizes},
+        {"bc7_bc6h", TestBc7Bc6h},
+        {"guest_range_after_destroy", TestGuestRangeAfterDestroy},
+        {"bc_decode_rows", TestBcDecodeRows},
+        {"tex_disk_cache", TestTexDiskCache},
         {"cheats", TestCheats},
 #if defined(__aarch64__)
         {"abi_arm64", TestAbi},

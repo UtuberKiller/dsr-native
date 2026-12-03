@@ -27,5 +27,7 @@ int BcDecodedBytes(BcKind k);
 // Decodes `blocks_x` x `blocks_y` blocks (tightly packed, `block_bytes` = 8 or 16 each) into texels, writing a
 // `width` x `height` image (rows of width * BcDecodedBytes bytes); edge blocks are cropped.
 void BcDecode(BcKind k, const uint8_t* blocks, int blocks_x, int blocks_y, uint8_t* out, int width, int height);
+// The earlier, texel-by-texel decoder: tests compare BcDecode with it.
+void BcDecodeReference(BcKind k, const uint8_t* blocks, int blocks_x, int blocks_y, uint8_t* out, int width, int height);
 
 }  // namespace dsr::hle::nvn

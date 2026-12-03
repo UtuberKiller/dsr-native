@@ -51,6 +51,27 @@ public class GameActivity extends NativeActivity {
         return sStorage;
     }
 
+    // The screen's highest refresh rate at its current resolution (fps = unlocked paces up to it). Read by native.
+    private static volatile int sDisplayHz = 60;
+
+    public static int displayMaxHz() {
+        return sDisplayHz;
+    }
+
+    private void readDisplayHz() {
+        try {
+            android.view.Display d = getWindowManager().getDefaultDisplay();
+            android.view.Display.Mode cur = d.getMode();
+            int hz = Math.round(cur.getRefreshRate());
+            for (android.view.Display.Mode m : d.getSupportedModes())
+                if (m.getPhysicalWidth() == cur.getPhysicalWidth() && m.getPhysicalHeight() == cur.getPhysicalHeight())
+                    hz = Math.max(hz, Math.round(m.getRefreshRate()));
+            sDisplayHz = Math.max(30, hz);
+        } catch (Exception e) {
+            sDisplayHz = 60;
+        }
+    }
+
     // ---- game folder chosen by the player (when the game is not in Download/DSRNative/game) -----------------
     static final int REQ_GAME_FOLDER = 4103;
     // 0 = not asked, 1 = the player is choosing (dialog or picker up), 2 = chosen (takeGameFolder). Read by native.
@@ -68,6 +89,76 @@ public class GameActivity extends NativeActivity {
         sFolder = null;
         sFolderState = 0;
         return f;
+    }
+
+    // How the app's last runs ended (Android 11+: ApplicationExitInfo), for the run log: a process killed by the
+    // system (low memory, an unresponsive app, ...) leaves no crash report of its own, and its own logs just stop.
+    private static volatile String sLastExits = "";
+
+    private void readLastExits() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return;
+        try {
+            android.app.ActivityManager am = (android.app.ActivityManager) getSystemService(ACTIVITY_SERVICE);
+            java.util.List<android.app.ApplicationExitInfo> list =
+                    am.getHistoricalProcessExitReasons(getPackageName(), 0, 3);
+            StringBuilder b = new StringBuilder();
+            java.text.SimpleDateFormat fmt = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US);
+            for (android.app.ApplicationExitInfo e : list) {
+                b.append(fmt.format(new java.util.Date(e.getTimestamp()))).append(": ").append(exitReason(e.getReason()))
+                        .append(", status ").append(e.getStatus()).append(", importance ").append(e.getImportance())
+                        .append(", ").append(e.getRss() / 1024).append(" MB resident");
+                if (e.getDescription() != null) b.append(" (").append(e.getDescription()).append(")");
+                b.append('\n');
+                if (e.getReason() == android.app.ApplicationExitInfo.REASON_ANR) {
+                    try (java.io.InputStream in = e.getTraceInputStream()) {
+                        if (in != null) {
+                            java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(in));
+                            String line;
+                            int n = 0;
+                            while ((line = r.readLine()) != null && n++ < 60) b.append("    ").append(line).append('\n');
+                        }
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+            sLastExits = b.toString();
+            for (String line : sLastExits.split("\n"))
+                if (!line.isEmpty()) android.util.Log.i("DSRNative", "previous run ended " + line);
+        } catch (Exception e) {
+            android.util.Log.w("DSRNative", "could not read how the last runs ended", e);
+        }
+    }
+
+    private static String exitReason(int r) {
+        switch (r) {
+            case 1: return "on its own (exit)";
+            case 2: return "by a signal";
+            case 3: return "low memory (killed by the system)";
+            case 4: return "Java crash";
+            case 5: return "native crash";
+            case 6: return "not responding (ANR)";
+            case 7: return "initialization failure";
+            case 8: return "permission change";
+            case 9: return "excessive resource use";
+            case 10: return "requested by the user";
+            case 11: return "user stopped";
+            case 12: return "dependency died";
+            case 13: return "other";
+            case 14: return "frozen";
+            case 15: return "package state change";
+            case 16: return "package updated";
+            default: return "unknown (" + r + ")";
+        }
+    }
+
+    /** Called by native code once the run log is open: how the previous runs ended. */
+    public static String lastExits() {
+        return sLastExits;
+    }
+
+    /** Called by native code (any thread): a short message on screen, e.g. after a GPU driver error. */
+    public void showNotice(final String text) {
+        runOnUiThread(() -> android.widget.Toast.makeText(this, text, android.widget.Toast.LENGTH_LONG).show());
     }
 
     /** Called by native code when the game files are not found, or found incomplete. */
@@ -445,12 +536,36 @@ public class GameActivity extends NativeActivity {
         return checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
     }
 
+    // Checked at every launch: with access nothing is shown; without it the player is asked (again after coming
+    // back from the settings screen without turning it on), because without it the app cannot reach its folder
+    // (game folder setting, saves) and would run from its private folder instead.
     private void requestStorageAccess() {
         if (hasStorageAccess()) {
             sStorage = 1;
             return;
         }
+        sStorage = 0;
+        showStorageDialog();
+    }
+
+    private AlertDialog mStorageDialog;
+
+    private void showStorageDialog() {
+        if (mStorageDialog != null && mStorageDialog.isShowing()) return;
+        final int lang = Strings.deviceLanguage();
+        mStorageDialog = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle(Strings.tl(lang, "perm_t"))
+                .setMessage(Strings.tl(lang, "perm_n"))
+                .setCancelable(false)
+                .setPositiveButton(Strings.tl(lang, "perm_open"), (dlg, which) -> openStorageSettings())
+                .setNegativeButton(Strings.tl(lang, "perm_later"), (dlg, which) -> sStorage = 2)
+                .create();
+        showImmersive(mStorageDialog);
+    }
+
+    private void openStorageSettings() {
         mAsked = true;
+        mPausedSinceAsk = false;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             try {
                 startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
@@ -471,7 +586,15 @@ public class GameActivity extends NativeActivity {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(requestCode, permissions, results);
-        sStorage = hasStorageAccess() ? 1 : 2;
+        if (requestCode == KeepAliveService.REQ_NOTIFICATIONS) {
+            // Allowed: started again so its notification is posted now (it was not shown without the permission).
+            if (results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED)
+                KeepAliveService.apply(this, true);
+            return;
+        }
+        mAsked = false;
+        if (hasStorageAccess()) sStorage = 1;
+        else showStorageDialog();
     }
 
     @Override
@@ -483,9 +606,17 @@ public class GameActivity extends NativeActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        readLastExits();
+        readDisplayHz();
         requestStorageAccess();
         Window w = getWindow();
         w.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        // settings.txt ui_gpu = 1: this window (and the touch controls, fps counter and settings menu on it) hardware
+        // accelerated again, as before the manifest turned it off: a test for the swipe camera judder on a Thor.
+        if (uiGpuSetting()) {
+            w.addFlags(WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED);
+            android.util.Log.i("DSRNative", "ui_gpu = 1: Android's views drawn with OpenGL");
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             WindowManager.LayoutParams lp = w.getAttributes();
             lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
@@ -494,12 +625,37 @@ public class GameActivity extends NativeActivity {
         hideSystemBars();
     }
 
+    private static boolean uiGpuSetting() {
+        try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(new File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "DSRNative/settings.txt")))) {
+            for (String line; (line = r.readLine()) != null;) {
+                String t = line.trim();
+                if (t.startsWith("ui_gpu")) {
+                    int eq = t.indexOf('=');
+                    return eq > 0 && t.substring(eq + 1).trim().startsWith("1");
+                }
+            }
+        } catch (Exception e) {
+            // no settings yet, or no storage access yet
+        }
+        return false;
+    }
+
+    @Override
+    protected void onDestroy() {
+        KeepAliveService.apply(this, false);  // the notification goes with the game
+        super.onDestroy();
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
-        // Back from the "All files access" settings screen: the answer is final for this launch.
-        if (mAsked && mPausedSinceAsk && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
-            sStorage = hasStorageAccess() ? 1 : 2;
+        // Back from the "All files access" settings screen: on, the game starts; still off, asked again.
+        if (mAsked && mPausedSinceAsk && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            mAsked = false;
+            if (hasStorageAccess()) sStorage = 1;
+            else if (sStorage == 0) showStorageDialog();
+        }
         hideSystemBars();
     }
 

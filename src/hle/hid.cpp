@@ -2,10 +2,12 @@
 // player 1 (Pro Controller style) and as the handheld console, whichever the game polls.
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 
 #include "common/log.h"
+#include "common/platform.h"
 #include <mutex>
 
 #include "hle/input.h"
@@ -19,6 +21,12 @@ PadState g_state;
 uint64_t g_touch_buttons = 0;
 float g_touch_lx = 0, g_touch_ly = 0, g_touch_rx = 0, g_touch_ry = 0;
 int32_t ToStick(float v) { return int32_t(std::lround(std::max(-1.0f, std::min(1.0f, v)) * 32767.0f)); }
+// Touch camera (swipe mode): the game's pad code turns a stick into value * 2 / 65535 with no limit (main+0x81a698,
+// 1.0.0), so a value past full tilt may turn the camera faster than a stick can. Up to 6x full tilt, touch only.
+constexpr float kTouchCameraMax = 6.0f;
+int32_t ToStickWide(float v) {
+    return int32_t(std::lround(std::max(-kTouchCameraMax, std::min(kTouchCameraMax, v)) * 32767.0f));
+}
 }  // namespace
 void SetPad(const PadState& s) {
     std::lock_guard<std::mutex> lk(g_mutex);
@@ -32,6 +40,13 @@ void SetTouch(uint64_t buttons, float lx, float ly, float rx, float ry) {
     g_touch_rx = rx;
     g_touch_ry = ry;
 }
+std::atomic<bool> g_touch_swipe{true};  // touch_camera_mode defaults to swipe
+void SetTouchSwipe(bool on) { g_touch_swipe = on; }
+bool TouchSwipeActive() {
+    if (!g_touch_swipe.load(std::memory_order_relaxed)) return false;
+    std::lock_guard<std::mutex> lk(g_mutex);
+    return g_touch_rx != 0.0f || g_touch_ry != 0.0f;
+}
 PadState GetPad(int64_t* sampling) {
     if (sampling) *sampling = dsr::hle::os::NowNs() / 4'000'000;  // ~250 Hz sampling counter
     std::lock_guard<std::mutex> lk(g_mutex);
@@ -42,8 +57,8 @@ PadState GetPad(int64_t* sampling) {
         s.ly = ToStick(g_touch_ly);
     }
     if (g_touch_rx != 0 || g_touch_ry != 0) {
-        s.rx = ToStick(g_touch_rx);
-        s.ry = ToStick(g_touch_ry);
+        s.rx = ToStickWide(g_touch_rx);
+        s.ry = ToStickWide(g_touch_ry);
     }
     return s;
 }
@@ -136,7 +151,15 @@ HLE_FUNC(_ZNK2nn3hid18SixAxisSensorState13GetQuaternionEPNS_4util4neon12Vector4f
     q[3] = 1.0f;
 }
 
-// ---- vibration (accepted, not forwarded yet) --------------------------------------------------------
+// ---- vibration: forwarded to the platform (controller / phone motors) as one strength per side -----------
+// The game asks for two devices (left and right of the controller): handles 0 and 1. Each VibrationValue holds an
+// amplitude and frequency for a low and a high band (HD rumble); Android motors have one strength each, the larger
+// of the two amplitudes.
+struct VibrationValue {
+    float amp_low, freq_low, amp_high, freq_high;
+};
+std::atomic<uint64_t> g_rumble_sends{0}, g_rumble_nonzero{0};
+std::atomic<uint32_t> g_rumble_peak{0};  // float bits of the strongest strength since the last report
 HLE_FUNC(_ZN2nn3hid25GetVibrationDeviceHandlesEPNS0_21VibrationDeviceHandleEiRKjNS_4util10BitFlagSetILi32ENS0_12NpadStyleTagEEE,
          int, hid_GetVibrationDeviceHandles, (uint32_t * handles, int count, const uint32_t*, uint32_t)) {
     for (int i = 0; i < count; i++) handles[i] = uint32_t(i);
@@ -145,12 +168,40 @@ HLE_FUNC(_ZN2nn3hid25GetVibrationDeviceHandlesEPNS0_21VibrationDeviceHandleEiRKj
 HLE_FUNC(_ZN2nn3hid25InitializeVibrationDeviceERKNS0_21VibrationDeviceHandleE, void, hid_InitializeVibrationDevice,
          (const void*)) {}
 HLE_FUNC(_ZN2nn3hid22GetVibrationDeviceInfoEPNS0_19VibrationDeviceInfoERKNS0_21VibrationDeviceHandleE, void,
-         hid_GetVibrationDeviceInfo, (uint32_t * info, const void*)) {
+         hid_GetVibrationDeviceInfo, (uint32_t * info, const uint32_t* handle)) {
     info[0] = 1;  // VibrationDeviceType_LinearResonantActuator
-    info[1] = 0;
+    // VibrationDevicePosition: 1 left, 2 right. The game sends rumble only to devices at a position (0 = none left
+    // it silent: sub_813188 checks this field before each SendVibrationValue).
+    info[1] = handle && (*handle & 1) ? 2 : 1;
 }
 HLE_FUNC(_ZN2nn3hid18SendVibrationValueERKNS0_21VibrationDeviceHandleERKNS0_14VibrationValueE, void,
-         hid_SendVibrationValue, (const void*, const void*)) {}
+         hid_SendVibrationValue, (const uint32_t* handle, const VibrationValue* v)) {
+    if (!handle || !v) return;
+    const int side = int(*handle & 1);
+    float strength = std::max(v->amp_low, v->amp_high);
+    if (!(strength > 0.0f)) strength = 0.0f;  // NaN too
+    dsr::platform::SetRumble(side, std::min(strength, 1.0f));
+    // A line every 30 s while the game sends rumble: how often and how strong (diagnostics).
+    g_rumble_sends.fetch_add(1, std::memory_order_relaxed);
+    if (strength > 0.0f) {
+        g_rumble_nonzero.fetch_add(1, std::memory_order_relaxed);
+        uint32_t bits;
+        std::memcpy(&bits, &strength, 4);
+        uint32_t peak = g_rumble_peak.load(std::memory_order_relaxed);
+        while (bits > peak && !g_rumble_peak.compare_exchange_weak(peak, bits)) {}
+    }
+    static std::atomic<int64_t> last_ns{0};
+    const int64_t now = std::chrono::steady_clock::now().time_since_epoch().count();
+    int64_t last = last_ns.load(std::memory_order_relaxed);
+    if (g_rumble_nonzero.load(std::memory_order_relaxed) && (last == 0 || now - last > 30'000'000'000) &&
+        last_ns.compare_exchange_strong(last, now)) {
+        const uint32_t pb = g_rumble_peak.exchange(0);
+        float peak;
+        std::memcpy(&peak, &pb, 4);
+        LOGI("hid", "rumble: %llu values sent by the game, %llu of them non-zero, strongest %.2f (since the last line)",
+             (unsigned long long)g_rumble_sends.exchange(0), (unsigned long long)g_rumble_nonzero.exchange(0), peak);
+    }
+}
 HLE_FUNC(_ZN2nn3hid23GetActualVibrationValueEPNS0_14VibrationValueERKNS0_21VibrationDeviceHandleE, void,
          hid_GetActualVibrationValue, (float* v, const void*)) {
     v[0] = 0.0f;

@@ -31,6 +31,24 @@ final class Strings {
 
     static void setLanguage(String code) { sLang = indexOf(code); }
 
+    /** Index into CODES for the device's language (before settings.txt can be read). */
+    static int deviceLanguage() {
+        Locale l = Locale.getDefault();
+        String lang = l.getLanguage(), country = l.getCountry(), script = l.getScript();
+        if (lang.equals("zh"))
+            return script.equals("Hant") || country.equals("TW") || country.equals("HK") || country.equals("MO") ? 10 : 9;
+        for (int i = 0; i < CODES.length; i++)
+            if (CODES[i].startsWith(lang)) return i;
+        return 0;
+    }
+
+    /** A text in language `lang` (index into CODES). */
+    static String tl(int lang, String key, Object... args) {
+        String[] row = TABLE.get(key);
+        String s = row == null ? key : (lang < row.length && row[lang] != null ? row[lang] : row[0]);
+        return args.length == 0 ? s : String.format(Locale.ROOT, s, args);
+    }
+
     static String t(String key, Object... args) {
         String[] row = TABLE.get(key);
         String s = row == null ? key : (sLang < row.length && row[sLang] != null ? row[sLang] : row[0]);
@@ -47,8 +65,8 @@ final class Strings {
                 "드라이버", "驱动", "驅動");
         put("tab_settings", "Settings", "Paramètres", "Einstellungen", "Impostazioni", "Ajustes", "Configurações",
                 "Настройки", "設定", "설정", "设置", "設定");
-        put("tab_touch", "Touch", "Tactile", "Touch", "Touch", "Táctil", "Toque", "Сенсор", "タッチ", "터치", "触控",
-                "觸控");
+        put("tab_touch", "Controls", "Commandes", "Steuerung", "Controlli", "Controles", "Controles", "Управление",
+                "操作", "조작", "控制", "控制");
         put("tab_language", "Language", "Langue", "Sprache", "Lingua", "Idioma", "Idioma", "Язык", "言語", "언어",
                 "语言", "語言");
         put("close", "Close", "Fermer", "Schließen", "Chiudi", "Cerrar", "Fechar", "Закрыть", "閉じる", "닫기", "关闭",
@@ -194,7 +212,7 @@ final class Strings {
                 "Límite de fotogramas", "Limite de quadros", "Ограничение частоты кадров", "フレームレート上限",
                 "프레임 속도 제한", "帧率上限", "影格率上限");
         put("fps_auto", "Auto", "Auto", "Auto", "Auto", "Auto", "Auto", "Авто", "自動", "자동", "自动", "自動");
-        put("fps_auto_n", "Auto picks 60, 30 or 20 fps by what your device can hold, and keeps the game at normal speed.",
+        put("fps_auto_n", "Auto picks 60, 30 or 20 fps by what your device can hold, and keeps the game at normal speed. When Android reports the phone is getting hot it stays at 30 (20 when very hot) until it cools down.",
                 "Auto choisit 60, 30 ou 20 IPS selon ce que l'appareil peut tenir, et garde le jeu à vitesse normale.",
                 "Auto wählt 60, 30 oder 20 FPS, je nachdem, was das Gerät schafft, und hält das Spiel auf normaler Geschwindigkeit.",
                 "Auto sceglie 60, 30 o 20 FPS in base a ciò che il dispositivo regge e mantiene il gioco a velocità normale.",
@@ -214,19 +232,40 @@ final class Strings {
                 "Modo rendimiento", "Modo desempenho", "Режим производительности", "パフォーマンスモード", "성능 모드",
                 "性能模式", "效能模式");
         put("perf_n",
-                "Lighter effects, lower-resolution shadows and a 75% render scale (the slider below can still be moved).",
-                "Effets plus légers, ombres en basse résolution et échelle de rendu à 75 % (le curseur ci-dessous reste réglable).",
-                "Leichtere Effekte, Schatten in niedrigerer Auflösung und 75 % Renderskalierung (der Regler unten bleibt einstellbar).",
-                "Effetti più leggeri, ombre a risoluzione inferiore e scala di rendering al 75% (il cursore qui sotto resta regolabile).",
-                "Efectos más ligeros, sombras de menor resolución y escala de renderizado al 75 % (el control de abajo se puede seguir moviendo).",
-                "Efeitos mais leves, sombras em resolução menor e escala de renderização em 75% (o controle abaixo ainda pode ser ajustado).",
-                "Облегчённые эффекты, тени в низком разрешении и масштаб рендеринга 75% (ползунок ниже можно менять).",
-                "エフェクトを軽くし、影の解像度を下げ、レンダリング倍率を 75% にします（下のスライダーは自由に調整できます）。",
-                "가벼운 효과, 낮은 해상도의 그림자, 75% 렌더링 배율을 사용합니다 (아래 슬라이더는 계속 조절할 수 있습니다).",
-                "更轻的特效、更低分辨率的阴影和 75% 的渲染比例（下方滑块仍可调节）。",
-                "更輕的特效、更低解析度的陰影和 75% 的繪製比例（下方滑桿仍可調整）。");
-        put("sec_gpu", "GPU options", "Options GPU", "GPU-Optionen", "Opzioni GPU", "Opciones de GPU", "Opções de GPU",
-                "Параметры GPU", "GPU オプション", "GPU 옵션", "GPU 选项", "GPU 選項");
+                "Lighter effects, lower-resolution shadows and a 75% render scale (the slider above can still be moved).",
+                "Effets plus légers, ombres en basse résolution et échelle de rendu à 75 % (le curseur ci-dessus reste réglable).",
+                "Leichtere Effekte, Schatten in niedrigerer Auflösung und 75 % Renderskalierung (der Regler oben bleibt einstellbar).",
+                "Effetti più leggeri, ombre a risoluzione inferiore e scala di rendering al 75% (il cursore qui sopra resta regolabile).",
+                "Efectos más ligeros, sombras de menor resolución y escala de renderizado al 75 % (el control de arriba se puede seguir moviendo).",
+                "Efeitos mais leves, sombras em resolução menor e escala de renderização em 75% (o controle acima ainda pode ser ajustado).",
+                "Облегчённые эффекты, тени в низком разрешении и масштаб рендеринга 75% (ползунок выше можно менять).",
+                "エフェクトを軽くし、影の解像度を下げ、レンダリング倍率を 75% にします（上のスライダーは自由に調整できます）。",
+                "가벼운 효과, 낮은 해상도의 그림자, 75% 렌더링 배율을 사용합니다 (위 슬라이더는 계속 조절할 수 있습니다).",
+                "更轻的特效、更低分辨率的阴影和 75% 的渲染比例（上方滑块仍可调节）。",
+                "更輕的特效、更低解析度的陰影和 75% 的繪製比例（上方滑桿仍可調整）。");
+        put("fps_simple", "Simple");
+        put("fps_detailed", "Detailed");
+        put("fpsgraph_n", "Detailed adds a graph of the last seconds' frame times: the game's frames (white) and, where the driver reports it, when they reached the screen (gold). The lines mark one and two refreshes; a spike is a stutter.");
+        put("pacing_t", "Frame pacing");
+        put("pacing_n", "Synced: frames are timed to the screen's refreshes (the pacing work since v0.5.0). Classic: the simple 60 FPS limiter of v0.5.0. Compare them with the detailed FPS counter.");
+        put("pacing_synced", "Synced to the display");
+        put("pacing_classic", "Classic");
+        put("touchgpu_t", "Draw with the game's GPU driver");
+        put("touchgpu_n", "The touch controls are drawn onto each frame by the game's renderer instead of by Android on the CPU (lighter on the CPU). Turn off if they look wrong or go missing.");
+        put("split_t", "Split frames for the GPU");
+        put("split_n", "Sends each frame to the GPU in parts so it can start sooner. Auto turns it off while the GPU is busy all the time (it would only cost time) or the driver is slow to take work.");
+        put("cpuscale_t", "Helper threads");
+        put("cpuscale_n", "How many extra threads fill textures and prepare geometry. Auto: fewer, on the efficiency cores, on phones with 4 or fewer fast cores (less heat, the game keeps its cores); all of them on others.");
+        put("cpuscale_full", "Full");
+        put("cpuscale_light", "Light");
+        put("corelimit_t", "Fast core limit (experimental)");
+        put("corelimit_n", "Uses only this many of the fast CPU cores, to act like a phone with fewer of them (testing). Off uses them all.");
+        put("sec_gpu", "GPU options (experimental)", "Options GPU (expérimental)", "GPU-Optionen (experimentell)",
+                "Opzioni GPU (sperimentale)", "Opciones de GPU (experimental)", "Opções de GPU (experimental)",
+                "Параметры GPU (эксперимент.)", "GPU オプション (実験的)", "GPU 옵션 (실험적)", "GPU 选项（实验性）",
+                "GPU 選項（實驗性）");
+        put("sec_mali", "Mali fixes", "Correctifs Mali", "Mali-Korrekturen", "Correzioni Mali", "Ajustes para Mali",
+                "Ajustes para Mali", "Исправления для Mali", "Mali 向け修正", "Mali 수정", "Mali 修复", "Mali 修正");
         put("gpu_n", "For GPUs such as Mali that lack the game's texture formats or draw in tiles. Off unless you are testing.",
                 "Pour les GPU comme Mali, sans les formats de texture du jeu ou qui dessinent par tuiles. Désactivé sauf pour des tests.",
                 "Für GPUs wie Mali, denen die Texturformate des Spiels fehlen oder die in Kacheln zeichnen. Aus, außer zum Testen.",
@@ -238,6 +277,93 @@ final class Strings {
                 "Mali처럼 게임의 텍스처 형식이 없거나 타일 방식으로 그리는 GPU용입니다. 테스트할 때가 아니면 끄세요.",
                 "适用于 Mali 等缺少游戏纹理格式或以分块方式绘制的 GPU。除测试外请保持关闭。",
                 "適用於 Mali 等缺少遊戲紋理格式或以分塊方式繪製的 GPU。除測試外請保持關閉。");
+        put("malibc_t", "Native BC textures (malisx2, experimental)", "Textures BC natives (malisx2, expérimental)",
+                "Native BC-Texturen (malisx2, experimentell)", "Texture BC native (malisx2, sperimentale)",
+                "Texturas BC nativas (malisx2, experimental)", "Texturas BC nativas (malisx2, experimental)",
+                "Нативные текстуры BC (malisx2, экспериментально)", "ネイティブ BC テクスチャ (malisx2、実験的)",
+                "네이티브 BC 텍스처 (malisx2, 실험적)", "原生 BC 纹理（malisx2，实验性）", "原生 BC 紋理（malisx2，實驗性）");
+        put("malibc_n",
+                "For the malisx2 GPU driver, which samples BC1-7 itself on Mali-G52, G57 and G610. Auto: BC textures are used as they are when the driver reports them (no re-encoding, BC6H and BC7 look right, less CPU and memory). Tested: the same, after a test of every BC format. Off: always converted (ASTC / ETC2 / decoded), as with the system driver. Ignored on other GPUs; turn it off if textures look wrong.",
+                "Pour le pilote GPU malisx2, qui lit lui-même BC1-7 sur Mali-G52, G57 et G610. Auto : les textures BC sont utilisées telles quelles quand le pilote les signale (pas de réencodage, BC6H et BC7 s'affichent correctement, moins de CPU et de mémoire). Testé : pareil, après un test de chaque format BC. Désactivé : toujours converties (ASTC / ETC2 / décodées), comme avec le pilote système. Ignoré sur les autres GPU ; désactivez si les textures semblent incorrectes.",
+                "Für den GPU-Treiber malisx2, der BC1-7 auf Mali-G52, G57 und G610 selbst abtastet. Auto: BC-Texturen werden unverändert genutzt, wenn der Treiber sie meldet (keine Neukodierung, BC6H und BC7 sehen richtig aus, weniger CPU und Speicher). Getestet: dasselbe, nach einem Test jedes BC-Formats. Aus: immer umgewandelt (ASTC / ETC2 / dekodiert), wie beim System-Treiber. Auf anderen GPUs ohne Wirkung; ausschalten, wenn Texturen falsch aussehen.",
+                "Per il driver GPU malisx2, che campiona da solo BC1-7 su Mali-G52, G57 e G610. Auto: le texture BC vengono usate così come sono quando il driver le segnala (nessuna ricodifica, BC6H e BC7 si vedono bene, meno CPU e memoria). Testato: uguale, dopo un test di ogni formato BC. Disattivato: sempre convertite (ASTC / ETC2 / decodificate), come con il driver di sistema. Ignorato su altre GPU; disattiva se le texture sembrano sbagliate.",
+                "Para el controlador de GPU malisx2, que muestrea BC1-7 por sí mismo en Mali-G52, G57 y G610. Auto: las texturas BC se usan tal cual cuando el controlador las indica (sin recodificar, BC6H y BC7 se ven bien, menos CPU y memoria). Probado: lo mismo, tras una prueba de cada formato BC. Desactivado: siempre convertidas (ASTC / ETC2 / decodificadas), como con el controlador del sistema. Se ignora en otras GPU; desactívalo si las texturas se ven mal.",
+                "Para o driver de GPU malisx2, que amostra BC1-7 por conta própria em Mali-G52, G57 e G610. Auto: as texturas BC são usadas como estão quando o driver as informa (sem recodificar, BC6H e BC7 aparecem corretamente, menos CPU e memória). Testado: o mesmo, após um teste de cada formato BC. Desligado: sempre convertidas (ASTC / ETC2 / decodificadas), como com o driver do sistema. Ignorado em outras GPUs; desligue se as texturas parecerem erradas.",
+                "Для GPU-драйвера malisx2, который сам читает BC1-7 на Mali-G52, G57 и G610. Авто: текстуры BC используются как есть, если драйвер их сообщает (без перекодирования, BC6H и BC7 выглядят правильно, меньше нагрузка на CPU и память). Проверено: то же после проверки каждого формата BC. Выкл: всегда преобразуются (ASTC / ETC2 / декодирование), как с системным драйвером. На других GPU игнорируется; выключите, если текстуры выглядят неправильно.",
+                "malisx2 GPU ドライバー用です。Mali-G52、G57、G610 で BC1-7 を直接サンプリングします。自動: ドライバーが報告した場合、BC テクスチャをそのまま使います (再エンコードなし、BC6H と BC7 も正しく表示、CPU とメモリを節約)。テスト済み: 同じですが、各 BC 形式をテストしてから使います。オフ: 常に変換 (ASTC / ETC2 / デコード)、システムドライバーと同じです。他の GPU では無視されます。テクスチャがおかしい場合はオフにしてください。",
+                "malisx2 GPU 드라이버용입니다. Mali-G52, G57, G610에서 BC1-7을 직접 샘플링합니다. 자동: 드라이버가 보고하면 BC 텍스처를 그대로 사용합니다(재인코딩 없음, BC6H와 BC7도 올바르게 표시, CPU와 메모리 절약). 테스트됨: 같지만 각 BC 형식을 테스트한 뒤 사용합니다. 끄기: 항상 변환(ASTC / ETC2 / 디코딩), 시스템 드라이버와 같습니다. 다른 GPU에서는 무시됩니다. 텍스처가 이상하면 끄세요.",
+                "适用于 malisx2 GPU 驱动，它在 Mali-G52、G57 和 G610 上可直接采样 BC1-7。自动：驱动报告支持时直接使用 BC 纹理（无需重新编码，BC6H 和 BC7 显示正确，节省 CPU 和内存）。已测试：相同，但会先测试每种 BC 格式。关闭：始终转换（ASTC / ETC2 / 解码），与系统驱动相同。其他 GPU 上无效；如果纹理看起来不对，请关闭。",
+                "適用於 malisx2 GPU 驅動程式，它在 Mali-G52、G57 與 G610 上可直接取樣 BC1-7。自動：驅動程式回報支援時直接使用 BC 紋理（無需重新編碼，BC6H 與 BC7 顯示正確，節省 CPU 與記憶體）。已測試：相同，但會先測試每種 BC 格式。關閉：一律轉換（ASTC / ETC2 / 解碼），與系統驅動程式相同。其他 GPU 上無效；若紋理看起來不對，請關閉。");
+        put("malibc_0", "Auto", "Auto", "Auto", "Auto", "Auto", "Auto", "Авто", "自動", "자동", "自动", "自動");
+        put("malibc_1", "Tested (all BC formats)", "Testé (tous les formats BC)", "Getestet (alle BC-Formate)",
+                "Testato (tutti i formati BC)", "Probado (todos los formatos BC)", "Testado (todos os formatos BC)",
+                "Проверено (все форматы BC)", "テスト済み (全 BC 形式)", "테스트됨 (모든 BC 형식)", "已测试（所有 BC 格式）",
+                "已測試（所有 BC 格式）");
+        put("malibc_2", "Off (always convert)", "Désactivé (toujours convertir)", "Aus (immer umwandeln)",
+                "Disattivato (converti sempre)", "Desactivado (convertir siempre)", "Desligado (sempre converter)",
+                "Выкл (всегда преобразовывать)", "オフ (常に変換)", "끄기 (항상 변환)", "关闭（始终转换）", "關閉（一律轉換）");
+        put("bc1a_t", "Fast ASTC for BC1 textures", "ASTC rapide pour les textures BC1", "Schnelles ASTC für BC1-Texturen",
+                "ASTC veloce per le texture BC1", "ASTC rápido para texturas BC1", "ASTC rápido para texturas BC1",
+                "Быстрый ASTC для текстур BC1", "BC1 テクスチャの高速 ASTC", "BC1 텍스처용 빠른 ASTC", "BC1 纹理快速 ASTC",
+                "BC1 紋理快速 ASTC");
+        put("bc1a_n",
+                "For GPUs without BC textures but with ASTC (Mali): BC1 textures are rewritten as ASTC 4x4 with the same colours, about 100 times less CPU work than the ETC2 encode, but twice ETC2's GPU memory. Off: ETC2 as before.",
+                "Pour les GPU sans textures BC mais avec ASTC (Mali) : les textures BC1 sont réécrites en ASTC 4x4 avec les mêmes couleurs, environ 100 fois moins de travail CPU que l'encodage ETC2, mais deux fois la mémoire GPU de l'ETC2. Désactivé : ETC2 comme avant.",
+                "Für GPUs ohne BC-Texturen, aber mit ASTC (Mali): BC1-Texturen werden mit denselben Farben als ASTC 4x4 umgeschrieben, etwa 100-mal weniger CPU-Arbeit als die ETC2-Kodierung, aber doppelt so viel GPU-Speicher wie ETC2. Aus: ETC2 wie bisher.",
+                "Per GPU senza texture BC ma con ASTC (Mali): le texture BC1 vengono riscritte in ASTC 4x4 con gli stessi colori, circa 100 volte meno lavoro della CPU rispetto alla codifica ETC2, ma il doppio della memoria GPU di ETC2. Disattivato: ETC2 come prima.",
+                "Para GPU sin texturas BC pero con ASTC (Mali): las texturas BC1 se reescriben como ASTC 4x4 con los mismos colores, unas 100 veces menos trabajo de CPU que la codificación ETC2, pero el doble de memoria de GPU que ETC2. Desactivado: ETC2 como antes.",
+                "Para GPUs sem texturas BC mas com ASTC (Mali): as texturas BC1 são reescritas como ASTC 4x4 com as mesmas cores, cerca de 100 vezes menos trabalho de CPU que a codificação ETC2, mas o dobro da memória de GPU do ETC2. Desligado: ETC2 como antes.",
+                "Для GPU без текстур BC, но с ASTC (Mali): текстуры BC1 переписываются в ASTC 4x4 с теми же цветами — примерно в 100 раз меньше работы ЦП, чем кодирование ETC2, но вдвое больше видеопамяти, чем ETC2. Выкл: ETC2, как раньше.",
+                "BC テクスチャ非対応で ASTC 対応の GPU (Mali) 向け: BC1 テクスチャを同じ色のまま ASTC 4x4 に書き換えます。ETC2 エンコードより CPU 負荷が約 100 分の 1 ですが、GPU メモリは ETC2 の 2 倍です。オフ: 従来どおり ETC2。",
+                "BC 텍스처는 없지만 ASTC를 지원하는 GPU(Mali)용: BC1 텍스처를 같은 색 그대로 ASTC 4x4로 다시 씁니다. ETC2 인코딩보다 CPU 작업이 약 100분의 1이지만 GPU 메모리는 ETC2의 두 배입니다. 끄기: 기존처럼 ETC2.",
+                "适用于不支持 BC 纹理但支持 ASTC 的 GPU（Mali）：BC1 纹理以相同颜色改写为 ASTC 4x4，CPU 工作量约为 ETC2 编码的百分之一，但 GPU 内存是 ETC2 的两倍。关闭：照旧使用 ETC2。",
+                "適用於不支援 BC 紋理但支援 ASTC 的 GPU（Mali）：BC1 紋理以相同顏色改寫為 ASTC 4x4，CPU 工作量約為 ETC2 編碼的百分之一，但 GPU 記憶體是 ETC2 的兩倍。關閉：照舊使用 ETC2。");
+        put("astc_t",
+                "ASTC textures",
+                "Textures ASTC",
+                "ASTC-Texturen",
+                "Texture ASTC",
+                "Texturas ASTC",
+                "Texturas ASTC",
+                "Текстуры ASTC",
+                "ASTC テクスチャ",
+                "ASTC 텍스처",
+                "ASTC 纹理",
+                "ASTC 紋理");
+        put("astc_n",
+                "For GPUs without BC textures but with ASTC (Mali): the game's textures, normal maps included, are re-encoded as ASTC instead of ETC2 or uncompressed. Much less GPU memory and bandwidth, for phones with little RAM. Turn off if textures look wrong.",
+                "Pour les GPU sans textures BC mais avec ASTC (Mali) : les textures du jeu, normal maps comprises, sont réencodées en ASTC au lieu d'ETC2 ou non compressées. Beaucoup moins de mémoire GPU et de bande passante, pour les téléphones avec peu de RAM. Désactivez si les textures semblent incorrectes.",
+                "Für GPUs ohne BC-Texturen, aber mit ASTC (Mali): Die Texturen des Spiels, Normal Maps eingeschlossen, werden als ASTC statt ETC2 oder unkomprimiert neu kodiert. Viel weniger GPU-Speicher und Bandbreite, für Handys mit wenig RAM. Ausschalten, wenn Texturen falsch aussehen.",
+                "Per GPU senza texture BC ma con ASTC (Mali): le texture del gioco, normal map comprese, vengono ricodificate in ASTC invece che ETC2 o non compresse. Molta meno memoria GPU e banda, per telefoni con poca RAM. Disattiva se le texture sembrano sbagliate.",
+                "Para GPU sin texturas BC pero con ASTC (Mali): las texturas del juego, mapas de normales incluidos, se recodifican en ASTC en lugar de ETC2 o sin comprimir. Mucha menos memoria de GPU y ancho de banda, para teléfonos con poca RAM. Desactívalo si las texturas se ven mal.",
+                "Para GPUs sem texturas BC mas com ASTC (Mali): as texturas do jogo, mapas normais incluídos, são recodificadas em ASTC em vez de ETC2 ou sem compressão. Muito menos memória de GPU e largura de banda, para celulares com pouca RAM. Desligue se as texturas parecerem erradas.",
+                "Для GPU без текстур BC, но с ASTC (Mali): текстуры игры, включая карты нормалей, перекодируются в ASTC вместо ETC2 или несжатого вида. Гораздо меньше видеопамяти и пропускной способности, для телефонов с малым объёмом ОЗУ. Выключите, если текстуры выглядят неправильно.",
+                "BC テクスチャ非対応で ASTC 対応の GPU (Mali) 向け: ゲームのテクスチャ (法線マップを含む) を ETC2 や非圧縮ではなく ASTC に再エンコードします。GPU メモリと帯域を大幅に節約し、RAM の少ない端末に向きます。テクスチャがおかしい場合はオフにしてください。",
+                "BC 텍스처는 없지만 ASTC를 지원하는 GPU(Mali)용: 노멀 맵을 포함한 게임 텍스처를 ETC2나 비압축 대신 ASTC로 다시 인코딩합니다. GPU 메모리와 대역폭이 크게 줄어 RAM이 적은 휴대폰에 좋습니다. 텍스처가 이상하면 끄세요.",
+                "适用于不支持 BC 纹理但支持 ASTC 的 GPU（Mali）：游戏纹理（包括法线贴图）重新编码为 ASTC，而不是 ETC2 或未压缩。大幅减少 GPU 内存和带宽，适合内存较小的手机。如果纹理看起来不对，请关闭。",
+                "適用於不支援 BC 紋理但支援 ASTC 的 GPU（Mali）：遊戲紋理（包括法線貼圖）重新編碼為 ASTC，而非 ETC2 或未壓縮。大幅減少 GPU 記憶體與頻寬，適合記憶體較小的手機。若紋理看起來不對，請關閉。");
+        put("astcb_t", "ASTC block size", "Taille des blocs ASTC", "ASTC-Blockgröße", "Dimensione blocchi ASTC",
+                "Tamaño de bloque ASTC", "Tamanho do bloco ASTC", "Размер блока ASTC", "ASTC ブロックサイズ", "ASTC 블록 크기",
+                "ASTC 块大小", "ASTC 區塊大小");
+        put("astcb_n",
+                "With ASTC textures: bigger blocks for the world's textures take much less memory but lose detail (leaves and fences suffer most). The HUD, text and small textures always stay 4x4.",
+                "Avec les textures ASTC : des blocs plus grands pour les textures du monde prennent beaucoup moins de mémoire mais perdent des détails (feuillages et grilles surtout). Le HUD, le texte et les petites textures restent toujours en 4x4.",
+                "Mit ASTC-Texturen: Größere Blöcke für die Texturen der Welt brauchen viel weniger Speicher, verlieren aber Details (vor allem Laub und Zäune). HUD, Text und kleine Texturen bleiben immer 4x4.",
+                "Con le texture ASTC: blocchi più grandi per le texture del mondo occupano molta meno memoria ma perdono dettaglio (soprattutto fogliame e recinzioni). HUD, testo e texture piccole restano sempre 4x4.",
+                "Con texturas ASTC: bloques más grandes para las texturas del mundo ocupan mucha menos memoria pero pierden detalle (sobre todo hojas y rejas). El HUD, el texto y las texturas pequeñas siempre quedan en 4x4.",
+                "Com texturas ASTC: blocos maiores para as texturas do mundo ocupam muito menos memória, mas perdem detalhes (folhagens e grades principalmente). O HUD, o texto e as texturas pequenas ficam sempre em 4x4.",
+                "С текстурами ASTC: крупные блоки для текстур мира занимают намного меньше памяти, но теряют детали (особенно листва и решётки). Интерфейс, текст и мелкие текстуры всегда остаются 4x4.",
+                "ASTC テクスチャ使用時: ワールドのテクスチャのブロックを大きくするとメモリが大幅に減りますが、細部が失われます (特に葉や柵)。HUD・文字・小さなテクスチャは常に 4x4 のままです。",
+                "ASTC 텍스처 사용 시: 월드 텍스처의 블록이 클수록 메모리를 훨씬 적게 쓰지만 디테일이 줄어듭니다(특히 나뭇잎과 울타리). HUD, 글자, 작은 텍스처는 항상 4x4입니다.",
+                "使用 ASTC 纹理时：世界纹理使用更大的块可大幅节省内存，但会损失细节（树叶和栅栏最明显）。HUD、文字和小纹理始终保持 4x4。",
+                "使用 ASTC 紋理時：世界紋理使用更大的區塊可大幅節省記憶體，但會損失細節（樹葉與柵欄最明顯）。HUD、文字與小紋理始終保持 4x4。");
+        put("astcb_4", "4x4 (best quality)", "4x4 (meilleure qualité)", "4x4 (beste Qualität)", "4x4 (qualità migliore)",
+                "4x4 (mejor calidad)", "4x4 (melhor qualidade)", "4x4 (лучшее качество)", "4x4 (最高画質)", "4x4 (최고 품질)",
+                "4x4（最佳画质）", "4x4（最佳畫質）");
+        put("astcb_6", "6x6", "6x6", "6x6", "6x6", "6x6", "6x6", "6x6", "6x6", "6x6", "6x6", "6x6");
+        put("astcb_8", "8x8 (least memory)", "8x8 (moins de mémoire)", "8x8 (wenigster Speicher)", "8x8 (meno memoria)",
+                "8x8 (menos memoria)", "8x8 (menos memória)", "8x8 (меньше памяти)", "8x8 (最小メモリ)", "8x8 (최소 메모리)",
+                "8x8（最少内存）", "8x8（最少記憶體）");
         put("bc3_t", "Compress BC3 textures (ETC2)", "Compresser les textures BC3 (ETC2)", "BC3-Texturen komprimieren (ETC2)",
                 "Comprimi texture BC3 (ETC2)", "Comprimir texturas BC3 (ETC2)", "Comprimir texturas BC3 (ETC2)",
                 "Сжимать текстуры BC3 (ETC2)", "BC3 テクスチャを圧縮 (ETC2)", "BC3 텍스처 압축 (ETC2)", "压缩 BC3 纹理 (ETC2)",
@@ -268,11 +394,11 @@ final class Strings {
                 "큰 텍스처를 가장 세밀한 단계 없이 불러옵니다: 텍스처 데이터 약 75% 감소, 가까이서는 조금 흐립니다. BC를 지원하지 않는 GPU에서는 성능 모드가 이를 켭니다.",
                 "大纹理不加载最精细的一级：纹理数据减少约 75%，近看略模糊。在不支持 BC 的 GPU 上，性能模式会将其开启。",
                 "大型紋理不載入最精細的一級：紋理資料減少約 75%，近看略模糊。在不支援 BC 的 GPU 上，效能模式會將其開啟。");
-        put("malib_t", "Tile-GPU barriers (experimental)", "Barrières GPU à tuiles (expérimental)",
-                "Kachel-GPU-Barrieren (experimentell)", "Barriere GPU a tile (sperimentale)",
-                "Barreras para GPU por mosaicos (experimental)", "Barreiras para GPU em blocos (experimental)",
-                "Барьеры для плиточных GPU (эксперимент)", "タイル GPU 用バリア（実験的）", "타일 GPU 배리어 (실험적)",
-                "分块 GPU 屏障（实验性）", "分塊 GPU 屏障（實驗性）");
+        put("malib_t", "Tile-GPU barriers", "Barrières GPU à tuiles",
+                "Kachel-GPU-Barrieren", "Barriere GPU a tile",
+                "Barreras para GPU por mosaicos", "Barreiras para GPU em blocos",
+                "Барьеры для плиточных GPU", "タイル GPU 用バリア", "타일 GPU 배리어",
+                "分块 GPU 屏障", "分塊 GPU 屏障");
         put("malib_n", "Lets GPUs like Mali overlap rendering passes. Turn off if effects flicker or go missing.",
                 "Permet aux GPU comme Mali de chevaucher les passes de rendu. Désactivez si des effets clignotent ou disparaissent.",
                 "Lässt GPUs wie Mali Renderdurchläufe überlappen. Ausschalten, wenn Effekte flackern oder fehlen.",
@@ -284,6 +410,45 @@ final class Strings {
                 "Mali 같은 GPU가 렌더링 패스를 겹쳐 실행합니다. 효과가 깜박이거나 사라지면 끄세요.",
                 "让 Mali 等 GPU 重叠执行渲染通道。如果特效闪烁或消失，请关闭。",
                 "讓 Mali 等 GPU 重疊執行繪製通道。如果特效閃爍或消失，請關閉。");
+        put("turbo_t", "Mali Tile Turbo", "Mali Tile Turbo",
+                "Mali Tile Turbo", "Mali Tile Turbo", "Mali Tile Turbo",
+                "Mali Tile Turbo", "Mali Tile Turbo", "Mali Tile Turbo",
+                "Mali Tile Turbo", "Mali Tile Turbo", "Mali Tile Turbo");
+        put("turbo_n", "Mali GPUs only: lighter GPU synchronisation between rendering steps, which may raise the frame rate. Turn off if anything flickers, goes black or goes missing.",
+                "GPU Mali uniquement : synchronisation GPU allégée entre les étapes de rendu, ce qui peut augmenter les images par seconde. Désactivez si quelque chose clignote, devient noir ou disparaît.",
+                "Nur Mali-GPUs: leichtere GPU-Synchronisierung zwischen den Renderschritten, kann die Bildrate erhöhen. Ausschalten, wenn etwas flackert, schwarz wird oder fehlt.",
+                "Solo GPU Mali: sincronizzazione GPU più leggera tra le fasi di rendering, può aumentare i fotogrammi al secondo. Disattiva se qualcosa sfarfalla, diventa nero o scompare.",
+                "Solo GPU Mali: sincronización de GPU más ligera entre los pasos de renderizado, puede aumentar los fotogramas por segundo. Desactívalo si algo parpadea, se vuelve negro o desaparece.",
+                "Somente GPUs Mali: sincronização de GPU mais leve entre as etapas de renderização, pode aumentar os quadros por segundo. Desligue se algo piscar, ficar preto ou sumir.",
+                "Только GPU Mali: облегчённая синхронизация GPU между этапами отрисовки, может повысить частоту кадров. Выключите, если что-то мерцает, чернеет или пропадает.",
+                "Mali GPU のみ：描画ステップ間の GPU 同期を軽くし、フレームレートが上がる場合があります。ちらつき・黒くなる・消える場合はオフにしてください。",
+                "Mali GPU 전용: 렌더링 단계 사이의 GPU 동기화를 가볍게 하여 프레임 속도가 오를 수 있습니다. 깜박이거나 검게 되거나 사라지면 끄세요.",
+                "仅限 Mali GPU：减轻渲染步骤之间的 GPU 同步，可能提高帧率。如果画面闪烁、变黑或消失，请关闭。",
+                "僅限 Mali GPU：減輕繪製步驟之間的 GPU 同步，可能提高影格率。如果畫面閃爍、變黑或消失，請關閉。");
+        put("ldepth_t",
+                "Late depth copy",
+                "Copie de profondeur différée",
+                "Verzögerte Tiefenkopie",
+                "Copia di profondità ritardata",
+                "Copia de profundidad diferida",
+                "Cópia de profundidade adiada",
+                "Отложенная копия глубины",
+                "深度コピーの遅延",
+                "깊이 복사 지연",
+                "延迟深度复制",
+                "延遲深度複製");
+        put("ldepth_n",
+                "Effects that read the depth (soft particles, fog) use the copy made when the scene pass ends instead of interrupting it once a frame. Faster on Mali and other tiling GPUs; particle edges may look slightly off in fast camera motion.",
+                "Les effets qui lisent la profondeur (particules douces, brouillard) utilisent la copie faite à la fin de la passe de la scène au lieu de l'interrompre une fois par image. Plus rapide sur Mali et les autres GPU à tuiles ; les bords des particules peuvent être légèrement faux lors de mouvements rapides de la caméra.",
+                "Effekte, die die Tiefe lesen (weiche Partikel, Nebel), nutzen die Kopie vom Ende des Szenendurchgangs, statt ihn einmal pro Bild zu unterbrechen. Schneller auf Mali und anderen Tile-GPUs; Partikelränder können bei schnellen Kameraschwenks leicht falsch wirken.",
+                "Gli effetti che leggono la profondità (particelle morbide, nebbia) usano la copia fatta alla fine del passaggio della scena invece di interromperlo una volta per fotogramma. Più veloce su Mali e altre GPU a tile; i bordi delle particelle possono apparire leggermente errati con movimenti rapidi della telecamera.",
+                "Los efectos que leen la profundidad (partículas suaves, niebla) usan la copia hecha al terminar el pase de la escena en lugar de interrumpirlo una vez por fotograma. Más rápido en Mali y otras GPU por teselas; los bordes de las partículas pueden verse algo mal con movimientos rápidos de cámara.",
+                "Efeitos que leem a profundidade (partículas suaves, névoa) usam a cópia feita ao fim do passe da cena em vez de interrompê-lo uma vez por quadro. Mais rápido em Mali e outras GPUs por blocos; as bordas das partículas podem parecer um pouco erradas em movimentos rápidos de câmera.",
+                "Эффекты, читающие глубину (мягкие частицы, туман), используют копию, сделанную в конце прохода сцены, вместо его прерывания раз в кадр. Быстрее на Mali и других тайловых GPU; края частиц могут слегка искажаться при быстром движении камеры.",
+                "深度を読むエフェクト (ソフトパーティクル、霧) が、毎フレームシーンの描画を中断する代わりに、描画の終わりに作ったコピーを使います。Mali などのタイル型 GPU で速くなります。カメラを素早く動かすとパーティクルの縁が少しずれることがあります。",
+                "깊이를 읽는 효과(소프트 파티클, 안개)가 매 프레임 장면 패스를 중단하는 대신 패스가 끝날 때 만든 사본을 사용합니다. Mali 등 타일 방식 GPU에서 더 빠릅니다. 카메라를 빠르게 움직이면 파티클 가장자리가 약간 어긋날 수 있습니다.",
+                "读取深度的效果（软粒子、雾）使用场景渲染结束时制作的副本，而不是每帧中断一次渲染。在 Mali 等分块渲染 GPU 上更快；快速转动镜头时粒子边缘可能略有偏差。",
+                "讀取深度的效果（軟粒子、霧）使用場景繪製結束時製作的副本，而不是每幀中斷一次繪製。在 Mali 等分塊繪製 GPU 上更快；快速轉動鏡頭時粒子邊緣可能略有偏差。");
         put("aspect_t", "Aspect ratio (experimental)", "Format d'image (expérimental)",
                 "Seitenverhältnis (experimentell)", "Proporzioni (sperimentale)", "Relación de aspecto (experimental)",
                 "Proporção de tela (experimental)", "Соотношение сторон (экспериментально)", "アスペクト比（試験的）",
@@ -302,11 +467,9 @@ final class Strings {
                 "16:9 為遊戲原始比例。「填滿螢幕」會依螢幕形狀加寬（或縮窄）視野。下次啟動時生效。");
         put("aspect_fill", "Fill screen", "Plein écran", "Bildschirm füllen", "Riempi schermo", "Llenar pantalla",
                 "Preencher tela", "Во весь экран", "全画面", "전체 화면", "填满屏幕", "填滿螢幕");
-        put("scale_t", "Render scale (experimental)", "Échelle de rendu (expérimental)",
-                "Renderskalierung (experimentell)", "Scala di rendering (sperimentale)",
-                "Escala de renderizado (experimental)", "Escala de renderização (experimental)",
-                "Масштаб рендеринга (экспериментально)", "レンダリングスケール（試験的）", "렌더링 배율(실험적)", "渲染比例（实验性）",
-                "渲染比例（實驗性）");
+        put("scale_t", "Render scale", "Échelle de rendu", "Renderskalierung", "Scala di rendering",
+                "Escala de renderizado", "Escala de renderização", "Масштаб рендеринга", "レンダリングスケール", "렌더링 배율",
+                "渲染比例", "渲染比例");
         put("scale_n",
                 "Draws the game at a lower resolution for more speed; the picture is enlarged to fit the screen. Changes at the next start.",
                 "Dessine le jeu à une résolution plus basse pour gagner en vitesse ; l'image est agrandie pour remplir l'écran. S'applique au prochain lancement.",
@@ -322,6 +485,51 @@ final class Strings {
                 "Risoluzione di rendering: %d × %d", "Resolución de renderizado: %d × %d",
                 "Resolução de renderização: %d × %d", "Разрешение рендеринга: %d × %d", "レンダリング解像度：%d × %d",
                 "렌더링 해상도: %d × %d", "渲染分辨率：%d × %d", "渲染解析度：%d × %d");
+        put("keep_t", "Keep running in the background", "Continuer en arrière-plan", "Im Hintergrund weiterlaufen",
+                "Resta attivo in background", "Mantener en segundo plano", "Manter em segundo plano",
+                "Работать в фоне", "バックグラウンドで維持", "백그라운드에서 유지", "在后台保持运行", "在背景保持執行");
+        put("keep_n", "Shows a \"DSR Native is running\" notification while you play. Without it, Android often closes the game when you switch to another app or go to the home screen, and it starts over from the title screen. With it, Android keeps the paused game far more often. The game stays paused in the background.",
+                "Affiche une notification « DSR Native est en cours d'exécution » pendant que vous jouez. Sans elle, Android ferme souvent le jeu quand vous passez à une autre application ou à l'écran d'accueil, et il redémarre à l'écran titre. Avec elle, Android garde bien plus souvent le jeu en pause. Le jeu reste en pause en arrière-plan.",
+                "Zeigt beim Spielen die Benachrichtigung „DSR Native läuft“. Ohne sie schließt Android das Spiel oft, wenn du zu einer anderen App oder zum Startbildschirm wechselst, und es beginnt wieder beim Titelbildschirm. Mit ihr behält Android das pausierte Spiel weit öfter. Im Hintergrund bleibt das Spiel pausiert.",
+                "Mostra una notifica \"DSR Native è in esecuzione\" mentre giochi. Senza, Android chiude spesso il gioco quando passi a un'altra app o alla schermata Home, e riparte dalla schermata del titolo. Con la notifica, Android conserva molto più spesso il gioco in pausa. In background il gioco resta in pausa.",
+                "Muestra una notificación \"DSR Native se está ejecutando\" mientras juegas. Sin ella, Android suele cerrar el juego al cambiar a otra app o a la pantalla de inicio, y vuelve a empezar en la pantalla de título. Con ella, Android conserva el juego en pausa mucho más a menudo. En segundo plano el juego sigue en pausa.",
+                "Mostra uma notificação \"DSR Native está em execução\" enquanto você joga. Sem ela, o Android costuma fechar o jogo quando você troca de app ou vai para a tela inicial, e ele recomeça na tela de título. Com ela, o Android mantém o jogo pausado com muito mais frequência. Em segundo plano o jogo fica pausado.",
+                "Пока вы играете, показывает уведомление «DSR Native работает». Без него Android часто закрывает игру, когда вы переключаетесь на другое приложение или на главный экран, и она начинается заново с титульного экрана. С ним Android гораздо чаще сохраняет игру на паузе. В фоне игра остаётся на паузе.",
+                "プレイ中に「DSR Native を実行中」の通知を表示します。通知がないと、別のアプリやホーム画面に切り替えたときに Android がゲームを終了することが多く、タイトル画面からやり直しになります。通知があると、一時停止したゲームが保持されやすくなります。バックグラウンドではゲームは一時停止したままです。",
+                "플레이 중 \"DSR Native 실행 중\" 알림을 표시합니다. 알림이 없으면 다른 앱이나 홈 화면으로 전환할 때 Android가 게임을 종료하는 경우가 많아 타이틀 화면부터 다시 시작됩니다. 알림이 있으면 일시 정지된 게임이 훨씬 자주 유지됩니다. 백그라운드에서 게임은 일시 정지 상태로 유지됩니다.",
+                "游戏时显示“DSR Native 正在运行”通知。没有它时，切换到其他应用或回到主屏幕后，Android 经常会关闭游戏，回来时会从标题画面重新开始。有了它，Android 会更常保留暂停中的游戏。游戏在后台时保持暂停。",
+                "遊戲時顯示「DSR Native 正在執行」通知。沒有它時，切換到其他應用程式或回到主畫面後，Android 常會關閉遊戲，回來時會從標題畫面重新開始。有了它，Android 會更常保留暫停中的遊戲。遊戲在背景時保持暫停。");
+        put("keep_channel", "Game running", "Jeu en cours", "Spiel läuft", "Gioco in esecuzione", "Juego en ejecución",
+                "Jogo em execução", "Игра запущена", "ゲーム実行中", "게임 실행 중", "游戏运行中", "遊戲執行中");
+        put("keep_running", "DSR Native is running", "DSR Native est en cours d'exécution", "DSR Native läuft",
+                "DSR Native è in esecuzione", "DSR Native se está ejecutando", "DSR Native está em execução",
+                "DSR Native работает", "DSR Native を実行中", "DSR Native 실행 중", "DSR Native 正在运行",
+                "DSR Native 正在執行");
+        put("keep_text", "Keeps your game from being closed in the background. Tap to return.",
+                "Évite que le jeu soit fermé en arrière-plan. Touchez pour revenir.",
+                "Verhindert, dass das Spiel im Hintergrund geschlossen wird. Tippen zum Zurückkehren.",
+                "Evita che il gioco venga chiuso in background. Tocca per tornare.",
+                "Evita que el juego se cierre en segundo plano. Toca para volver.",
+                "Evita que o jogo seja fechado em segundo plano. Toque para voltar.",
+                "Не даёт закрыть игру в фоне. Нажмите, чтобы вернуться.",
+                "バックグラウンドでゲームが終了されるのを防ぎます。タップで戻ります。",
+                "백그라운드에서 게임이 종료되지 않도록 합니다. 탭하여 돌아가기.",
+                "防止游戏在后台被关闭。点按返回。", "防止遊戲在背景被關閉。點按返回。");
+        put("logs_t", "Detailed diagnostic files", "Fichiers de diagnostic détaillés", "Ausführliche Diagnosedateien",
+                "File di diagnostica dettagliati", "Archivos de diagnóstico detallados",
+                "Arquivos de diagnóstico detalhados", "Подробные файлы диагностики", "詳細な診断ファイル",
+                "상세 진단 파일", "详细诊断文件", "詳細診斷檔案");
+        put("logs_n", "Off: each start writes a log file and a system log file to Download/DSRNative/logs, and only the 10 newest starts' files are kept. On: also a shader dump and automatic frame captures, all kept (turn on when reporting a problem).",
+                "Désactivé : chaque lancement écrit un fichier journal et un journal système dans Download/DSRNative/logs, et seuls les fichiers des 10 derniers lancements sont conservés. Activé : aussi un export des shaders et des captures d'image automatiques, tous conservés (à activer pour signaler un problème).",
+                "Aus: Jeder Start schreibt eine Logdatei und ein Systemlog nach Download/DSRNative/logs, nur die Dateien der 10 neuesten Starts bleiben. An: zusätzlich ein Shader-Dump und automatische Bildaufnahmen, alle bleiben (zum Melden eines Problems einschalten).",
+                "Disattivato: ogni avvio scrive un file di log e un log di sistema in Download/DSRNative/logs e si conservano solo i file degli ultimi 10 avvii. Attivato: anche un dump degli shader e catture automatiche dei fotogrammi, tutti conservati (da attivare per segnalare un problema).",
+                "Desactivado: cada inicio escribe un archivo de registro y un registro del sistema en Download/DSRNative/logs y solo se conservan los archivos de los 10 inicios más recientes. Activado: también un volcado de shaders y capturas de fotogramas automáticas, todo conservado (actívalo para informar de un problema).",
+                "Desligado: cada início grava um arquivo de log e um log do sistema em Download/DSRNative/logs, e só os arquivos dos 10 inícios mais recentes são mantidos. Ligado: também um dump de shaders e capturas de quadro automáticas, tudo mantido (ligue ao relatar um problema).",
+                "Выкл.: при каждом запуске пишутся файл журнала и системный журнал в Download/DSRNative/logs, хранятся только файлы 10 последних запусков. Вкл.: также дамп шейдеров и автоматические снимки кадров, всё сохраняется (включите, чтобы сообщить о проблеме).",
+                "オフ：起動ごとにログファイルとシステムログを Download/DSRNative/logs に書き込み、最新 10 回分の起動のファイルだけを残します。オン：シェーダーダンプと自動フレームキャプチャも書き込み、すべて残します（問題を報告するときにオンにしてください）。",
+                "끄기: 시작할 때마다 Download/DSRNative/logs에 로그 파일과 시스템 로그를 쓰고, 최근 10번 시작한 파일만 남깁니다. 켜기: 셰이더 덤프와 자동 프레임 캡처도 쓰며 모두 남깁니다(문제를 보고할 때 켜세요).",
+                "关：每次启动在 Download/DSRNative/logs 写入一个日志文件和系统日志，只保留最近 10 次启动的文件。开：另外写入着色器转储和自动帧捕获，全部保留（报告问题时请打开）。",
+                "關：每次啟動在 Download/DSRNative/logs 寫入一個記錄檔和系統記錄，只保留最近 10 次啟動的檔案。開：另外寫入著色器傾印和自動畫面擷取，全部保留（回報問題時請開啟）。");
         put("skip_t", "Skip intro logos", "Passer les logos d'introduction", "Intro-Logos überspringen",
                 "Salta i loghi iniziali", "Omitir logotipos de inicio", "Pular logotipos de abertura",
                 "Пропускать заставки с логотипами", "起動時のロゴをスキップ", "시작 로고 건너뛰기", "跳过开场标志",
@@ -350,10 +558,27 @@ final class Strings {
                 "画面上部にフレームレートを表示します。Android がゲームの上に描くため、フレームを消費しません。",
                 "화면 위쪽에 프레임 속도를 표시합니다. Android가 게임 위에 그리므로 프레임을 소모하지 않습니다.",
                 "在屏幕顶部显示帧率。由 Android 绘制在游戏之上，不会占用帧数。", "在螢幕頂端顯示影格率。由 Android 繪製於遊戲上層，不會占用影格。");
+        put("sec_rumble", "Vibration", "Vibration", "Vibration", "Vibrazione", "Vibración", "Vibração", "Вибрация",
+                "振動", "진동", "振动", "震動");
+        put("rumble_t", "Controller vibration", "Vibration de la manette", "Controller-Vibration",
+                "Vibrazione del controller", "Vibración del mando", "Vibração do controle", "Вибрация геймпада",
+                "コントローラーの振動", "컨트롤러 진동", "手柄振动", "控制器震動");
+        put("rumble_n", "The game's rumble on your controller's motors, or on the phone's when the controller has none.",
+                "Les vibrations du jeu sur les moteurs de la manette, ou sur ceux du téléphone si elle n'en a pas.",
+                "Die Vibration des Spiels über die Motoren des Controllers oder, falls er keine hat, des Telefons.",
+                "La vibrazione del gioco sui motori del controller, o su quello del telefono se il controller non ne ha.",
+                "La vibración del juego en los motores del mando, o en el del teléfono si el mando no tiene.",
+                "A vibração do jogo nos motores do controle, ou no do telefone se o controle não tiver.",
+                "Вибрация игры на моторах геймпада или на моторе телефона, если у геймпада их нет.",
+                "ゲームの振動をコントローラーのモーターで再生します（モーターがない場合はスマホで）。",
+                "게임의 진동을 컨트롤러 모터로 재생합니다(모터가 없으면 휴대폰으로).",
+                "在手柄的马达上播放游戏振动（手柄没有马达时使用手机马达）。",
+                "在控制器的馬達上播放遊戲震動（控制器沒有馬達時使用手機馬達）。");
+        put("rumble_s", "Vibration strength", "Intensité des vibrations", "Vibrationsstärke", "Intensità vibrazione",
+                "Intensidad de vibración", "Intensidade da vibração", "Сила вибрации", "振動の強さ", "진동 세기", "振动强度",
+                "震動強度");
         put("bright_t", "Brightness", "Luminosité", "Helligkeit", "Luminosità", "Brillo", "Brilho", "Яркость", "明るさ",
                 "밝기", "亮度", "亮度");
-        put("bright_orig", "Original", "Originale", "Original", "Originale", "Original", "Original", "Исходная",
-                "オリジナル", "원본", "原始", "原始");
         put("bright_def", "Default", "Par défaut", "Standard", "Predefinita", "Predeterminado", "Padrão",
                 "По умолчанию", "既定", "기본값", "默认", "預設");
         put("bright_more", "Brighter", "Plus clair", "Heller", "Più luminosa", "Más brillo", "Mais claro", "Ярче",
@@ -370,16 +595,17 @@ final class Strings {
         put("swap_t", "Swap A / B and X / Y inputs", "Inverser A / B et X / Y", "A / B und X / Y tauschen",
                 "Scambia A / B e X / Y", "Intercambiar A / B y X / Y", "Trocar A / B e X / Y", "Поменять A / B и X / Y",
                 "A / B と X / Y を入れ替える", "A / B와 X / Y 바꾸기", "交换 A / B 与 X / Y", "交換 A / B 與 X / Y");
-        put("swap_n", "On: the face buttons act by position, as on a Switch (the right button confirms).",
-                "Activé : les boutons agissent selon leur position, comme sur Switch (le bouton de droite valide).",
-                "An: Die Tasten wirken nach ihrer Position wie auf der Switch (die rechte Taste bestätigt).",
-                "Sì: i pulsanti agiscono in base alla posizione, come su Switch (il pulsante a destra conferma).",
-                "Sí: los botones actúan según su posición, como en Switch (el botón derecho confirma).",
-                "Ligado: os botões agem pela posição, como no Switch (o botão da direita confirma).",
-                "Вкл: кнопки работают по расположению, как на Switch (правая кнопка — подтверждение).",
-                "オン：ボタンは Switch と同じく位置で動作します（右のボタンで決定）。",
-                "켜기: 버튼이 Switch처럼 위치에 따라 동작합니다(오른쪽 버튼이 확인).", "开：按键按位置生效，与 Switch 相同（右侧按键为确认）。",
-                "開：按鍵依位置作用，與 Switch 相同（右側按鍵為確認）。");
+        put("swap_n", "Swaps the A/B and X/Y inputs on your controller.",
+                "Inverse les entrées A/B et X/Y de votre manette.",
+                "Tauscht die Eingaben A/B und X/Y deines Controllers.",
+                "Scambia gli input A/B e X/Y del controller.",
+                "Intercambia las entradas A/B y X/Y de tu mando.",
+                "Troca as entradas A/B e X/Y do seu controle.",
+                "Меняет местами кнопки A/B и X/Y на вашем контроллере.",
+                "コントローラーの A/B と X/Y の入力を入れ替えます。",
+                "컨트롤러의 A/B와 X/Y 입력을 서로 바꿉니다.",
+                "交换控制器上的 A/B 与 X/Y 输入。",
+                "交換控制器上的 A/B 與 X/Y 輸入。");
         put("sec_folder", "Game folder", "Dossier du jeu", "Spielordner", "Cartella del gioco", "Carpeta del juego",
                 "Pasta do jogo", "Папка игры", "ゲームフォルダー", "게임 폴더", "游戏文件夹", "遊戲資料夾");
         put("folder_inuse", "Game files in use: %s", "Fichiers du jeu utilisés : %s", "Verwendete Spieldateien: %s",
@@ -486,10 +712,30 @@ final class Strings {
                 "Показывать сенсорное управление", "タッチ操作を表示", "터치 조작 표시", "显示触控操作", "顯示觸控操作");
         put("opacity_t", "Opacity", "Opacité", "Deckkraft", "Opacità", "Opacidad", "Opacidade", "Непрозрачность",
                 "不透明度", "불투명도", "不透明度", "不透明度");
-        put("camspeed_t", "Camera stick speed", "Vitesse du stick caméra", "Tempo des Kamerasticks",
-                "Velocità dello stick della telecamera", "Velocidad del stick de cámara",
-                "Velocidade do analógico da câmera", "Скорость стика камеры", "カメラスティックの速さ", "카메라 스틱 속도",
-                "视角摇杆速度", "視角搖桿速度");
+        put("cammode_t", "Camera control", "Contrôle de la caméra", "Kamerasteuerung", "Controllo della telecamera",
+                "Control de la cámara", "Controle da câmera", "Управление камерой", "カメラ操作", "카메라 조작", "视角控制",
+                "視角控制");
+        put("cammode_stick", "Stick", "Stick", "Stick", "Stick", "Stick", "Analógico", "Стик", "スティック", "스틱", "摇杆",
+                "搖桿");
+        put("cammode_swipe", "Swipe", "Glisser", "Wischen", "Scorrimento", "Deslizar", "Deslizar", "Свайп", "スワイプ",
+                "스와이프", "滑动", "滑動");
+        put("cammode_n",
+                "Swipe: drag on the right side of the screen and the camera follows your thumb, faster the faster you move; it stops when your thumb stops. Stick: a floating camera stick appears where you touch.",
+                "Glisser : faites glisser le pouce sur la droite de l'écran, la caméra le suit, d'autant plus vite que vous allez vite ; elle s'arrête quand le pouce s'arrête. Stick : un stick caméra apparaît là où vous touchez.",
+                "Wischen: Auf der rechten Bildschirmseite ziehen, die Kamera folgt dem Daumen, je schneller, desto schneller; sie hält an, wenn der Daumen anhält. Stick: Ein Kamerastick erscheint dort, wo du tippst.",
+                "Scorrimento: trascina sul lato destro dello schermo e la telecamera segue il pollice, più veloce quanto più ti muovi veloce; si ferma quando il pollice si ferma. Stick: uno stick della telecamera appare dove tocchi.",
+                "Deslizar: arrastra en el lado derecho de la pantalla y la cámara sigue al pulgar, más rápido cuanto más rápido lo muevas; se detiene cuando el pulgar se detiene. Stick: aparece un stick de cámara donde tocas.",
+                "Deslizar: arraste no lado direito da tela e a câmera segue o polegar, mais rápido quanto mais rápido você mover; ela para quando o polegar para. Analógico: um analógico de câmera aparece onde você toca.",
+                "Свайп: ведите пальцем по правой части экрана, и камера следует за ним, тем быстрее, чем быстрее движение; она останавливается вместе с пальцем. Стик: стик камеры появляется там, где вы коснулись.",
+                "スワイプ：画面の右側をなぞるとカメラが親指に合わせて動き、速く動かすほど速く回ります。親指を止めるとカメラも止まります。スティック：触れた場所にカメラスティックが現れます。",
+                "스와이프: 화면 오른쪽을 드래그하면 카메라가 엄지를 따라가며, 빠르게 움직일수록 빠르게 돕니다. 엄지를 멈추면 카메라도 멈춥니다. 스틱: 터치한 곳에 카메라 스틱이 나타납니다.",
+                "滑动：在屏幕右侧拖动，视角跟随拇指移动，移动越快转得越快；拇指停下视角也停下。摇杆：在触摸处出现视角摇杆。",
+                "滑動：在螢幕右側拖曳，視角跟隨拇指移動，移動越快轉得越快；拇指停下視角也停下。搖桿：在觸碰處出現視角搖桿。");
+        put("camspeed_t", "Camera sensitivity", "Sensibilité de la caméra", "Kameraempfindlichkeit",
+                "Sensibilità della telecamera", "Sensibilidad de la cámara", "Sensibilidade da câmera",
+                "Чувствительность камеры", "カメラ感度", "카메라 감도", "视角灵敏度", "視角靈敏度");
+        put("speed_vslow", "Very slow", "Très lente", "Sehr langsam", "Molto lenta", "Muy lenta", "Muito lenta",
+                "Очень медленно", "とても遅い", "매우 느리게", "很慢", "很慢");
         put("speed_slow", "Slow", "Lente", "Langsam", "Lenta", "Lenta", "Lenta", "Медленно", "遅い", "느리게", "慢", "慢");
         put("speed_normal", "Normal", "Normale", "Normal", "Normale", "Normal", "Normal", "Обычно", "普通", "보통", "普通",
                 "普通");
@@ -515,6 +761,55 @@ final class Strings {
                 "켜기: 엄지를 멈춰도 카메라 스틱이 그 자리에 있어 카메라가 계속 회전합니다. 끄기: 멈춘 엄지 아래에서 중앙으로 돌아가 카메라가 부드럽게 멈춥니다.",
                 "开：拇指停住时视角摇杆保持原位，视角持续转动。关：拇指停住时摇杆回到中心，视角平滑停止。",
                 "開：拇指停住時視角搖桿保持原位，視角持續轉動。關：拇指停住時搖桿回到中心，視角平順停止。");
+        put("haptic_t", "Vibrate on touch", "Vibration au toucher", "Vibration bei Berührung", "Vibrazione al tocco",
+                "Vibración al tocar", "Vibração ao tocar", "Вибрация при нажатии", "タッチ時に振動", "터치 시 진동", "触摸时振动",
+                "觸控時震動");
+        put("haptic_n", "A short vibration each time a button is pressed.",
+                "Courte vibration à chaque appui sur un bouton.", "Kurze Vibration bei jedem Tastendruck.",
+                "Breve vibrazione a ogni pressione di un pulsante.", "Vibración corta cada vez que se pulsa un botón.",
+                "Vibração curta sempre que um botão é pressionado.", "Короткая вибрация при каждом нажатии кнопки.",
+                "ボタンを押すたびに短く振動します。", "버튼을 누를 때마다 짧게 진동합니다.", "每次按下按键时短暂振动。",
+                "每次按下按鍵時短暫震動。");
+        put("haptic_s", "Vibration strength", "Intensité de la vibration", "Vibrationsstärke", "Intensità vibrazione",
+                "Intensidad de vibración", "Intensidade da vibração", "Сила вибрации", "振動の強さ", "진동 세기", "振动强度",
+                "震動強度");
+        put("haptic_light", "Light", "Légère", "Leicht", "Leggera", "Suave", "Suave", "Слабая", "弱", "약하게", "轻", "輕");
+        put("haptic_mid", "Medium", "Moyenne", "Mittel", "Media", "Media", "Média", "Средняя", "中", "보통", "中", "中");
+        put("haptic_strong", "Strong", "Forte", "Stark", "Forte", "Fuerte", "Forte", "Сильная", "強", "강하게", "强", "強");
+        put("dyn_t", "Dynamic stick", "Stick dynamique", "Dynamischer Stick", "Stick dinamico", "Stick dinámico",
+                "Stick dinâmico", "Динамический стик", "ダイナミックスティック", "다이내믹 스틱", "动态摇杆", "動態搖桿");
+        put("dyn_n", "The left stick appears under your finger wherever you touch the left half of the screen, and fades out after 4 seconds untouched.",
+                "Le stick gauche apparaît sous votre doigt là où vous touchez la moitié gauche de l'écran.",
+                "Der linke Stick erscheint unter dem Finger, wo Sie die linke Bildschirmhälfte berühren.",
+                "Lo stick sinistro compare sotto il dito dove tocchi la metà sinistra dello schermo.",
+                "El stick izquierdo aparece bajo tu dedo donde toques la mitad izquierda de la pantalla.",
+                "O stick esquerdo aparece sob o dedo onde você tocar na metade esquerda da tela.",
+                "Левый стик появляется под пальцем в любом месте левой половины экрана.",
+                "画面の左半分をタッチした場所に左スティックが現れます。",
+                "화면 왼쪽 절반을 터치한 곳에 왼쪽 스틱이 나타납니다.",
+                "触摸屏幕左半边的任意位置，左摇杆会出现在手指下。",
+                "觸碰螢幕左半邊的任意位置，左搖桿會出現在手指下。");
+        put("haptic_m", "Vibration method", "Méthode de vibration", "Vibrationsmethode", "Metodo di vibrazione",
+                "Método de vibración", "Método de vibração", "Способ вибрации", "振動の方式", "진동 방식", "振动方式",
+                "震動方式");
+        put("haptic_both", "Both", "Les deux", "Beide", "Entrambi", "Ambos", "Ambos", "Оба", "両方", "둘 다", "两者",
+                "兩者");
+        put("haptic_motor", "Motor", "Moteur", "Motor", "Motore", "Motor", "Motor", "Мотор", "モーター", "모터", "马达",
+                "馬達");
+        put("haptic_sys", "System", "Système", "System", "Sistema", "Sistema", "Sistema", "Система", "システム", "시스템",
+                "系统", "系統");
+        put("dpad_split", "Split D-pad", "Séparer la croix", "Steuerkreuz trennen", "Separa la croce", "Separar cruceta",
+                "Separar direcional", "Разделить крестовину", "十字キーを分離", "방향키 분리", "分开方向键", "分開方向鍵");
+        put("dpad_join", "Join D-pad", "Unir la croix", "Steuerkreuz verbinden", "Unisci la croce", "Unir cruceta",
+                "Unir direcional", "Объединить крестовину", "十字キーを結合", "방향키 결합", "合并方向键", "合併方向鍵");
+        put("dup", "Duplicate", "Dupliquer", "Duplizieren", "Duplica", "Duplicar", "Duplicar", "Дублировать", "複製",
+                "복제", "复制", "複製");
+        put("dup_del", "Delete copy", "Supprimer la copie", "Kopie löschen", "Elimina copia", "Eliminar copia",
+                "Excluir cópia", "Удалить копию", "コピーを削除", "복사본 삭제", "删除副本", "刪除副本");
+        put("face_split", "Split A B X Y", "Séparer A B X Y", "A B X Y trennen", "Separa A B X Y", "Separar A B X Y",
+                "Separar A B X Y", "Разделить A B X Y", "A B X Y を分離", "A B X Y 분리", "分开 A B X Y", "分開 A B X Y");
+        put("face_join", "Join A B X Y", "Unir A B X Y", "A B X Y verbinden", "Unisci A B X Y", "Unir A B X Y",
+                "Unir A B X Y", "Объединить A B X Y", "A B X Y を結合", "A B X Y 결합", "合并 A B X Y", "合併 A B X Y");
         put("sec_layout", "Layout", "Disposition", "Anordnung", "Disposizione", "Disposición", "Layout",
                 "Расположение", "配置", "배치", "布局", "配置");
         put("layout_n", "Move the buttons and sticks where you like them. The layout is saved.",
@@ -534,6 +829,52 @@ final class Strings {
         put("layout_reset_done", "Layout reset", "Disposition réinitialisée", "Anordnung zurückgesetzt",
                 "Disposizione ripristinata", "Disposición restablecida", "Layout redefinido", "Расположение сброшено",
                 "配置をリセットしました", "배치를 초기화했습니다", "布局已重置", "配置已重設");
+        put("sec_hud", "HUD", "HUD", "HUD", "HUD", "HUD", "HUD", "HUD", "HUD", "HUD", "HUD", "HUD");
+        put("hud_n",
+                "Move and resize the game's HUD: life bars, equipped items, souls. The game is held while you edit; it takes effect when you save.",
+                "Déplacez et redimensionnez le HUD du jeu : barres de vie, objets équipés, âmes. Le jeu est en pause pendant la modification ; c'est appliqué à l'enregistrement.",
+                "Verschiebe und skaliere das HUD des Spiels: Lebensbalken, ausgerüstete Gegenstände, Seelen. Das Spiel ist währenddessen angehalten; es gilt nach dem Speichern.",
+                "Sposta e ridimensiona l'HUD del gioco: barre della vita, oggetti equipaggiati, anime. Il gioco resta in pausa durante la modifica; ha effetto dopo il salvataggio.",
+                "Mueve y cambia el tamaño del HUD del juego: barras de vida, objetos equipados, almas. El juego queda en pausa mientras editas; se aplica al guardar.",
+                "Mova e redimensione o HUD do jogo: barras de vida, itens equipados, almas. O jogo fica em pausa durante a edição; vale ao salvar.",
+                "Перемещайте и меняйте размер HUD игры: полосы здоровья, снаряжённые предметы, души. Во время правки игра на паузе; изменения применяются после сохранения.",
+                "ゲームの HUD (体力バー、装備アイテム、ソウル) の位置とサイズを変更できます。編集中はゲームが停止し、保存すると反映されます。",
+                "게임 HUD(체력 바, 장착 아이템, 소울)의 위치와 크기를 바꿉니다. 편집 중에는 게임이 멈추며, 저장하면 적용됩니다.",
+                "移动并调整游戏 HUD（生命条、装备物品、魂）的大小。编辑时游戏会暂停，保存后生效。",
+                "移動並調整遊戲 HUD（生命條、裝備物品、魂）的大小。編輯時遊戲會暫停，儲存後生效。");
+        put("edit_hud", "Edit HUD", "Modifier le HUD", "HUD bearbeiten", "Modifica HUD", "Editar HUD", "Editar HUD",
+                "Изменить HUD", "HUD を編集", "HUD 편집", "编辑 HUD", "編輯 HUD");
+        put("reset_hud", "Reset HUD", "Réinitialiser le HUD", "HUD zurücksetzen", "Ripristina HUD", "Restablecer HUD",
+                "Redefinir HUD", "Сбросить HUD", "HUD をリセット", "HUD 초기화", "重置 HUD", "重設 HUD");
+        put("hud_reset_done", "HUD reset", "HUD réinitialisé", "HUD zurückgesetzt", "HUD ripristinato",
+                "HUD restablecido", "HUD redefinido", "HUD сброшен", "HUD をリセットしました", "HUD를 초기화했습니다",
+                "HUD 已重置", "HUD 已重設");
+        put("hud_help", "Drag a zone to move it \u00b7 pinch or \u2212 / + to resize",
+                "Glissez une zone pour la déplacer \u00b7 pincez ou \u2212 / + pour redimensionner",
+                "Zone ziehen zum Verschieben \u00b7 Zwei Finger oder \u2212 / + für die Größe",
+                "Trascina una zona per spostarla \u00b7 pizzica o \u2212 / + per ridimensionare",
+                "Arrastra una zona para moverla \u00b7 pellizca o \u2212 / + para cambiar el tamaño",
+                "Arraste uma zona para movê-la \u00b7 pinça ou \u2212 / + para redimensionar",
+                "Перетащите зону, чтобы переместить \u00b7 щипок или \u2212 / + для размера",
+                "ゾーンをドラッグで移動 \u00b7 ピンチか \u2212 / + でサイズ変更",
+                "영역을 끌어서 이동 \u00b7 핀치 또는 \u2212 / + 로 크기 조절",
+                "拖动区域以移动 \u00b7 双指缩放或 \u2212 / + 调整大小",
+                "拖曳區域以移動 \u00b7 雙指縮放或 \u2212 / + 調整大小");
+        put("hud_size_pick", "Tap a zone to resize it", "Touchez une zone pour la redimensionner",
+                "Tippe eine Zone an, um ihre Größe zu ändern", "Tocca una zona per ridimensionarla",
+                "Toca una zona para cambiar su tamaño", "Toque uma zona para redimensioná-la",
+                "Коснитесь зоны, чтобы изменить размер", "サイズを変えるゾーンをタップ", "크기를 바꿀 영역을 누르세요",
+                "点击区域以调整大小", "點選區域以調整大小");
+        put("hud_zone_tl", "Top left", "Haut gauche", "Oben links", "In alto a sinistra", "Arriba izquierda",
+                "Superior esquerdo", "Сверху слева", "左上", "왼쪽 위", "左上", "左上");
+        put("hud_zone_tr", "Top right", "Haut droite", "Oben rechts", "In alto a destra", "Arriba derecha",
+                "Superior direito", "Сверху справа", "右上", "오른쪽 위", "右上", "右上");
+        put("hud_zone_bl", "Bottom left", "Bas gauche", "Unten links", "In basso a sinistra", "Abajo izquierda",
+                "Inferior esquerdo", "Снизу слева", "左下", "왼쪽 아래", "左下", "左下");
+        put("hud_zone_br", "Bottom right", "Bas droite", "Unten rechts", "In basso a destra", "Abajo derecha",
+                "Inferior direito", "Снизу справа", "右下", "오른쪽 아래", "右下", "右下");
+        put("hud_zone_bc", "Bottom centre", "Bas centre", "Unten Mitte", "In basso al centro", "Abajo centro",
+                "Inferior centro", "Снизу по центру", "下中央", "아래 가운데", "下中", "下中");
         put("edit_help", "Drag to move \u00b7 pinch or \u2212 / + to resize", "Glissez pour déplacer \u00b7 pincez ou \u2212 / + pour redimensionner",
                 "Ziehen zum Verschieben \u00b7 Zwei Finger oder \u2212 / + für die Größe", "Trascina per spostare \u00b7 pizzica o \u2212 / + per ridimensionare",
                 "Arrastra para mover \u00b7 pellizca o \u2212 / + para cambiar el tamaño", "Arraste para mover \u00b7 pinça ou \u2212 / + para redimensionar",
@@ -775,6 +1116,458 @@ final class Strings {
                 "파일을 고를 앱이 없습니다. 대신 .txt 파일을 %s에 복사한 뒤(이름은 빌드 ID) 이 탭을 다시 여세요.",
                 "没有可选择文件的应用。请将 .txt 文件复制到 %s（以版本 ID 命名），然后重新打开此标签页。",
                 "沒有可選擇檔案的應用程式。請將 .txt 檔案複製到 %s（以版本 ID 命名），然後重新開啟此分頁。");
+        put("sharp_t",
+                "Sharp HUD and text",
+                "HUD et texte nets",
+                "Scharfes HUD und Text",
+                "HUD e testo nitidi",
+                "HUD y texto nítidos",
+                "HUD e texto nítidos",
+                "Чёткий интерфейс и текст",
+                "くっきりした HUD と文字",
+                "선명한 HUD와 글자",
+                "清晰的 HUD 和文字",
+                "清晰的 HUD 和文字");
+        put("sharp_n",
+                "Only with a render resolution below 100%: the HUD, menus and text are still drawn at your screen's resolution (up to 1080p) instead of the lower one, so they stay sharp. May reduce performance on weaker GPUs (capped at 720p in Performance mode).",
+                "Avec une résolution de rendu inférieure à 100 %, le HUD, les menus et le texte restent dessinés à la résolution de votre écran (jusqu'à 1080p) au lieu de la plus basse : ils restent nets. Peut réduire les performances sur les GPU modestes (limité à 720p en mode Performances).",
+                "Bei einer Renderauflösung unter 100 % werden HUD, Menüs und Text weiter in der Auflösung deines Bildschirms (bis 1080p) gezeichnet statt in der niedrigeren, damit sie scharf bleiben. Kann auf schwächeren GPUs die Leistung senken (im Leistungsmodus auf 720p begrenzt).",
+                "Con una risoluzione di rendering sotto il 100%, HUD, menu e testo vengono comunque disegnati alla risoluzione dello schermo (fino a 1080p) invece che a quella più bassa, così restano nitidi. Può ridurre le prestazioni sulle GPU meno potenti (limitato a 720p in modalità Prestazioni).",
+                "Con una resolución de renderizado inferior al 100 %, el HUD, los menús y el texto se siguen dibujando a la resolución de tu pantalla (hasta 1080p) en lugar de la más baja, para que se vean nítidos. Puede reducir el rendimiento en GPU menos potentes (limitado a 720p en el modo Rendimiento).",
+                "Com uma resolução de renderização abaixo de 100%, o HUD, os menus e o texto continuam sendo desenhados na resolução da tela (até 1080p) em vez da mais baixa, para ficarem nítidos. Pode reduzir o desempenho em GPUs mais fracas (limitado a 720p no modo Desempenho).",
+                "При разрешении рендеринга ниже 100% интерфейс, меню и текст всё равно рисуются в разрешении экрана (до 1080p), а не в пониженном, и остаются чёткими. Может снизить производительность на слабых GPU (в режиме производительности ограничено 720p).",
+                "レンダリング解像度が 100% 未満のとき、HUD・メニュー・文字は低い解像度ではなく画面の解像度 (最大 1080p) で描かれ、くっきり表示されます。性能の低い GPU ではパフォーマンスが下がる場合があります (パフォーマンスモードでは 720p まで)。",
+                "렌더링 해상도가 100% 미만일 때 HUD, 메뉴, 글자는 낮은 해상도 대신 화면 해상도(최대 1080p)로 그려져 선명하게 유지됩니다. 성능이 낮은 GPU에서는 성능이 떨어질 수 있습니다(성능 모드에서는 720p로 제한).",
+                "渲染分辨率低于 100% 时，HUD、菜单和文字仍以屏幕分辨率（最高 1080p）绘制，而不是较低的分辨率，因此保持清晰。在较弱的 GPU 上可能降低性能（性能模式下限制为 720p）。",
+                "渲染解析度低於 100% 時，HUD、選單和文字仍以螢幕解析度（最高 1080p）繪製，而非較低的解析度，因此保持清晰。在較弱的 GPU 上可能降低效能（效能模式下限制為 720p）。");
+        put("fxaa_t",
+                "Anti-aliasing (FXAA)",
+                "Anticrénelage (FXAA)",
+                "Kantenglättung (FXAA)",
+                "Anti-aliasing (FXAA)",
+                "Antialiasing (FXAA)",
+                "Anti-aliasing (FXAA)",
+                "Сглаживание (FXAA)",
+                "アンチエイリアス (FXAA)",
+                "안티에일리어싱 (FXAA)",
+                "抗锯齿 (FXAA)",
+                "反鋸齒 (FXAA)");
+        put("fxaa_n",
+                "Smooths the jagged edges of the 3D picture before it is enlarged to the screen (FXAA 3.11). Fast is the light one, for Mali GPUs.",
+                "Adoucit les contours crénelés de l'image 3D avant son agrandissement à l'écran (FXAA 3.11). Rapide est la version légère, pour les GPU Mali.",
+                "Glättet die gezackten Kanten des 3D-Bildes, bevor es auf den Bildschirm vergrößert wird (FXAA 3.11). Schnell ist die leichte Variante, für Mali-GPUs.",
+                "Leviga i bordi seghettati dell'immagine 3D prima che venga ingrandita sullo schermo (FXAA 3.11). Veloce è la versione leggera, per GPU Mali.",
+                "Suaviza los bordes dentados de la imagen 3D antes de ampliarla a la pantalla (FXAA 3.11). Rápido es la versión ligera, para GPU Mali.",
+                "Suaviza as bordas serrilhadas da imagem 3D antes de ser ampliada para a tela (FXAA 3.11). Rápido é a versão leve, para GPUs Mali.",
+                "Сглаживает зубчатые края 3D-изображения перед его увеличением до размера экрана (FXAA 3.11). «Быстро» — лёгкий вариант для GPU Mali.",
+                "3D 映像を画面に拡大する前に、ギザギザの輪郭を滑らかにします (FXAA 3.11)。高速は Mali GPU 向けの軽量版です。",
+                "3D 화면을 화면 크기로 확대하기 전에 계단 현상을 부드럽게 합니다(FXAA 3.11). 빠름은 Mali GPU용 가벼운 방식입니다.",
+                "在 3D 画面放大到屏幕之前平滑锯齿边缘（FXAA 3.11）。快速为轻量版，适合 Mali GPU。",
+                "在 3D 畫面放大到螢幕之前平滑鋸齒邊緣（FXAA 3.11）。快速為輕量版，適合 Mali GPU。");
+        put("fxaa_fast",
+                "Fast",
+                "Rapide",
+                "Schnell",
+                "Veloce",
+                "Rápido",
+                "Rápido",
+                "Быстро",
+                "高速",
+                "빠름",
+                "快速",
+                "快速");
+        put("fxaa_quality",
+                "Quality",
+                "Qualité",
+                "Qualität",
+                "Qualità",
+                "Calidad",
+                "Qualidade",
+                "Качество",
+                "高品質",
+                "품질",
+                "画质",
+                "畫質");
+        put("fsr_t",
+                "FSR 1 upscaling",
+                "Mise à l'échelle FSR 1",
+                "FSR-1-Hochskalierung",
+                "Upscaling FSR 1",
+                "Escalado FSR 1",
+                "Upscaling FSR 1",
+                "Масштабирование FSR 1",
+                "FSR 1 アップスケーリング",
+                "FSR 1 업스케일링",
+                "FSR 1 超分辨率",
+                "FSR 1 超解析度");
+        put("fsr_n",
+                "Enlarges the 3D picture to the screen with AMD FSR 1 (edge-adaptive upscaling and sharpening) instead of a plain stretch: sharper at a low render resolution, but costs some GPU time. Also draws the HUD and text sharp.",
+                "Agrandit l'image 3D à l'écran avec AMD FSR 1 (mise à l'échelle adaptative aux contours et accentuation) au lieu d'un simple étirement : plus net à basse résolution de rendu, mais coûte du temps GPU. Dessine aussi le HUD et le texte nets.",
+                "Vergrößert das 3D-Bild mit AMD FSR 1 (kantenadaptive Hochskalierung und Schärfung) statt einfacher Streckung auf den Bildschirm: schärfer bei niedriger Renderauflösung, kostet aber etwas GPU-Zeit. Zeichnet auch HUD und Text scharf.",
+                "Ingrandisce l'immagine 3D sullo schermo con AMD FSR 1 (upscaling adattivo ai bordi e nitidezza) invece di un semplice allungamento: più nitida a bassa risoluzione di rendering, ma costa tempo GPU. Disegna anche HUD e testo nitidi.",
+                "Amplía la imagen 3D a la pantalla con AMD FSR 1 (escalado adaptativo a los bordes y nitidez) en lugar de un simple estiramiento: más nítida a baja resolución de renderizado, pero cuesta tiempo de GPU. También dibuja el HUD y el texto nítidos.",
+                "Amplia a imagem 3D para a tela com AMD FSR 1 (upscaling adaptativo às bordas e nitidez) em vez de um simples esticamento: mais nítida em baixa resolução de renderização, mas custa tempo de GPU. Também desenha o HUD e o texto nítidos.",
+                "Увеличивает 3D-изображение до размера экрана с помощью AMD FSR 1 (масштабирование с учётом краёв и повышение резкости) вместо простого растяжения: чётче при низком разрешении рендеринга, но нагружает GPU. Также делает интерфейс и текст чёткими.",
+                "3D 映像を単純な引き伸ばしではなく AMD FSR 1 (輪郭適応アップスケーリングとシャープ化) で画面に拡大します。低いレンダリング解像度でもくっきりしますが、GPU 負荷が増えます。HUD と文字もくっきり描画されます。",
+                "3D 화면을 단순히 늘리는 대신 AMD FSR 1(윤곽 적응형 업스케일링과 샤프닝)로 화면에 확대합니다. 낮은 렌더링 해상도에서 더 선명하지만 GPU 시간이 듭니다. HUD와 글자도 선명하게 그려집니다.",
+                "使用 AMD FSR 1（边缘自适应放大与锐化）而非简单拉伸将 3D 画面放大到屏幕：在低渲染分辨率下更清晰，但会消耗一些 GPU 性能。同时让 HUD 和文字保持清晰。",
+                "使用 AMD FSR 1（邊緣自適應放大與銳化）而非簡單拉伸將 3D 畫面放大到螢幕：在低渲染解析度下更清晰，但會消耗一些 GPU 效能。同時讓 HUD 和文字保持清晰。");
+        put("shq_t",
+                "Shadow quality",
+                "Qualité des ombres",
+                "Schattenqualität",
+                "Qualità ombre",
+                "Calidad de sombras",
+                "Qualidade das sombras",
+                "Качество теней",
+                "影の品質",
+                "그림자 품질",
+                "阴影质量",
+                "陰影品質");
+        put("shq_n",
+                "Off skips the shadow pass completely: the biggest saving on weak GPUs, but nothing casts shadows. Low and Medium draw smaller shadow maps.",
+                "Désactivé saute entièrement la passe des ombres : le plus gros gain sur les GPU faibles, mais plus rien ne projette d'ombre. Basse et Moyenne dessinent des cartes d'ombres plus petites.",
+                "Aus lässt den Schattendurchgang ganz weg: die größte Ersparnis auf schwachen GPUs, aber nichts wirft mehr Schatten. Niedrig und Mittel zeichnen kleinere Schattenkarten.",
+                "Disattivato salta del tutto il passaggio delle ombre: il risparmio maggiore sulle GPU deboli, ma niente proietta più ombre. Bassa e Media disegnano mappe d'ombra più piccole.",
+                "Desactivado omite por completo la pasada de sombras: el mayor ahorro en GPU débiles, pero nada proyecta sombras. Baja y Media dibujan mapas de sombras más pequeños.",
+                "Desligado pula totalmente a passagem de sombras: a maior economia em GPUs fracas, mas nada projeta sombras. Baixa e Média desenham mapas de sombra menores.",
+                "«Выкл» полностью пропускает проход теней: наибольшая экономия на слабых GPU, но ничто не отбрасывает тень. «Низкое» и «Среднее» рисуют карты теней меньшего размера.",
+                "オフは影の描画パスを完全に省きます。性能の低い GPU で最も効果が大きい反面、影が一切出なくなります。低・中はより小さいシャドウマップを描きます。",
+                "끄기는 그림자 패스를 완전히 건너뜁니다. 약한 GPU에서 가장 큰 절약이지만 그림자가 전혀 생기지 않습니다. 낮음과 중간은 더 작은 그림자 맵을 그립니다.",
+                "关闭会完全跳过阴影渲染：在性能较弱的 GPU 上节省最多，但不会再有任何阴影。低和中会绘制较小的阴影贴图。",
+                "關閉會完全跳過陰影渲染：在效能較弱的 GPU 上節省最多，但不會再有任何陰影。低和中會繪製較小的陰影貼圖。");
+        put("shq_off",
+                "Off",
+                "Désactivé",
+                "Aus",
+                "Disattivato",
+                "Desactivado",
+                "Desligado",
+                "Выкл",
+                "オフ",
+                "끄기",
+                "关",
+                "關");
+        put("shq_low",
+                "Low (512)",
+                "Basse (512)",
+                "Niedrig (512)",
+                "Bassa (512)",
+                "Baja (512)",
+                "Baixa (512)",
+                "Низкое (512)",
+                "低 (512)",
+                "낮음 (512)",
+                "低 (512)",
+                "低 (512)");
+        put("shq_med",
+                "Medium (1024)",
+                "Moyenne (1024)",
+                "Mittel (1024)",
+                "Media (1024)",
+                "Media (1024)",
+                "Média (1024)",
+                "Среднее (1024)",
+                "中 (1024)",
+                "중간 (1024)",
+                "中 (1024)",
+                "中 (1024)");
+        put("shq_high",
+                "High (game default)",
+                "Haute (par défaut du jeu)",
+                "Hoch (Spielstandard)",
+                "Alta (predefinita del gioco)",
+                "Alta (predeterminada del juego)",
+                "Alta (padrão do jogo)",
+                "Высокое (как в игре)",
+                "高 (ゲーム標準)",
+                "높음 (게임 기본값)",
+                "高（游戏默认）",
+                "高（遊戲預設）");
+        put("prepass_all", "All", "Tout", "Alle", "Tutti", "Todos", "Todos", "Все", "すべて", "전체", "全部", "全部");
+        put("prepass_alpha", "Alpha-tested only", "Alpha-test seulement", "Nur Alpha-Test", "Solo alpha test",
+                "Solo con alpha test", "Só com alpha test", "Только с альфа-тестом", "アルファテストのみ", "알파 테스트만",
+                "仅 Alpha 测试", "僅 Alpha 測試");
+        put("prepass_alpha_n",
+                "Alpha-tested only skips just the foliage, fences and other cut-out objects there (the costly part) and keeps the rest.",
+                "Alpha-test seulement ne retire que le feuillage, les grilles et autres objets découpés (la partie coûteuse) et garde le reste.",
+                "Nur Alpha-Test lässt dort nur Laub, Zäune und andere ausgeschnittene Objekte weg (der teure Teil) und behält den Rest.",
+                "Solo alpha test salta solo fogliame, recinzioni e altri oggetti ritagliati (la parte costosa) e mantiene il resto.",
+                "Solo con alpha test omite solo el follaje, las vallas y otros objetos recortados (la parte costosa) y mantiene el resto.",
+                "Só com alpha test pula apenas folhagem, cercas e outros objetos recortados (a parte cara) e mantém o resto.",
+                "«Только с альфа-тестом» пропускает лишь листву, решётки и другие вырезанные объекты (самую затратную часть), остальное сохраняется.",
+                "「アルファテストのみ」は葉や柵などの切り抜きオブジェクト (負荷の大きい部分) だけを省き、残りは維持します。",
+                "'알파 테스트만'은 나뭇잎, 울타리 등 잘라낸 오브젝트(비용이 큰 부분)만 건너뛰고 나머지는 유지합니다.",
+                "“仅 Alpha 测试”只跳过树叶、栅栏等镂空物体（开销大的部分），其余保留。",
+                "「僅 Alpha 測試」只略過樹葉、柵欄等鏤空物件（開銷大的部分），其餘保留。");
+        put("prepass_t",
+                "Skip depth prepass",
+                "Sauter la pré-passe de profondeur",
+                "Tiefen-Vorpass überspringen",
+                "Salta il pre-pass di profondità",
+                "Omitir prepasada de profundidad",
+                "Pular pré-passagem de profundidade",
+                "Пропуск прохода глубины",
+                "深度プリパスを省略",
+                "깊이 프리패스 건너뛰기",
+                "跳过深度预渲染",
+                "跳過深度預渲染");
+        put("prepass_n",
+                "The game draws its world twice: once for depth only, then in colour. Tile-based GPUs like Mali do not need the first pass, so it is left out and the colour pass writes the depth: about half the vertex work. Turn off if objects show through walls or flicker.",
+                "Le jeu dessine son monde deux fois : d'abord la profondeur seule, puis en couleur. Les GPU à tuiles comme Mali n'ont pas besoin de la première passe : elle est sautée et la passe couleur écrit la profondeur, soit environ la moitié du travail sur les sommets. Désactivez si des objets apparaissent à travers les murs ou scintillent.",
+                "Das Spiel zeichnet seine Welt zweimal: erst nur die Tiefe, dann in Farbe. Kachelbasierte GPUs wie Mali brauchen den ersten Durchgang nicht, er wird ausgelassen und der Farbdurchgang schreibt die Tiefe: etwa halb so viel Vertex-Arbeit. Ausschalten, wenn Objekte durch Wände scheinen oder flackern.",
+                "Il gioco disegna il mondo due volte: prima solo la profondità, poi a colori. Le GPU a tile come Mali non hanno bisogno del primo passaggio, quindi viene saltato e il passaggio a colori scrive la profondità: circa metà del lavoro sui vertici. Disattiva se gli oggetti si vedono attraverso i muri o sfarfallano.",
+                "El juego dibuja su mundo dos veces: primero solo la profundidad y luego en color. Las GPU por mosaicos como Mali no necesitan la primera pasada, así que se omite y la pasada de color escribe la profundidad: cerca de la mitad del trabajo de vértices. Desactívalo si se ven objetos a través de las paredes o parpadean.",
+                "O jogo desenha o mundo duas vezes: primeiro só a profundidade, depois em cores. GPUs baseadas em tiles como Mali não precisam da primeira passagem, então ela é pulada e a passagem de cor escreve a profundidade: cerca de metade do trabalho de vértices. Desligue se objetos aparecerem através das paredes ou piscarem.",
+                "Игра рисует мир дважды: сначала только глубину, затем в цвете. Тайловым GPU вроде Mali первый проход не нужен, поэтому он пропускается, а глубину пишет цветовой проход: примерно вдвое меньше работы с вершинами. Выключите, если объекты видны сквозь стены или мерцают.",
+                "ゲームはワールドを 2 回描画します (深度のみ、次にカラー)。Mali のようなタイル型 GPU では最初のパスは不要なため省き、カラーパスで深度を書き込みます。頂点処理がおよそ半分になります。物体が壁越しに見えたりちらついたりする場合はオフにしてください。",
+                "게임은 월드를 두 번 그립니다(깊이만, 그다음 컬러). Mali 같은 타일 기반 GPU에는 첫 번째 패스가 필요 없으므로 생략하고 컬러 패스가 깊이를 기록합니다. 정점 작업이 약 절반으로 줄어듭니다. 물체가 벽을 통해 보이거나 깜박이면 끄세요.",
+                "游戏会将世界绘制两次：先只绘制深度，再绘制颜色。Mali 等基于图块的 GPU 不需要第一遍，因此跳过它并由颜色渲染写入深度：顶点工作量约减半。如果物体透过墙壁显示或闪烁，请关闭。",
+                "遊戲會將世界繪製兩次：先只繪製深度，再繪製顏色。Mali 等基於圖塊的 GPU 不需要第一遍，因此跳過它並由顏色渲染寫入深度：頂點工作量約減半。若物體透過牆壁顯示或閃爍，請關閉。");
+        put("hidden_t",
+                "Skip hidden objects",
+                "Ignorer les objets cachés",
+                "Verdeckte Objekte auslassen",
+                "Salta gli oggetti nascosti",
+                "Omitir objetos ocultos",
+                "Pular objetos ocultos",
+                "Пропуск скрытых объектов",
+                "隠れた物体を省略",
+                "가려진 물체 건너뛰기",
+                "跳过隐藏物体",
+                "跳過隱藏物體");
+        put("hidden_n",
+                "Does not draw objects that covered no pixel in the last frames (retested every few frames). Faster on weak GPUs. Gentle draws everything while the camera moves, so turning shows no pop-in; Aggressive saves more but objects coming into view can appear a few frames late.",
+                "Ne dessine pas les objets qui n'ont couvert aucun pixel ces dernières images (revérifiés toutes les quelques images). Plus rapide sur les GPU faibles. Doux dessine tout pendant que la caméra bouge, donc aucun objet n'apparaît en retard en tournant ; Agressif économise plus mais un objet qui entre dans le champ peut apparaître avec quelques images de retard.",
+                "Zeichnet keine Objekte, die in den letzten Bildern kein Pixel bedeckt haben (alle paar Bilder erneut geprüft). Schneller auf schwachen GPUs. Sanft zeichnet alles, solange sich die Kamera bewegt, also kein Aufploppen beim Drehen; Aggressiv spart mehr, aber Objekte, die ins Bild kommen, können ein paar Bilder zu spät erscheinen.",
+                "Non disegna gli oggetti che non hanno coperto alcun pixel negli ultimi fotogrammi (ricontrollati ogni pochi fotogrammi). Più veloce sulle GPU deboli. Delicato disegna tutto mentre la telecamera si muove, quindi niente pop-in girandosi; Aggressivo risparmia di più ma gli oggetti che entrano in vista possono comparire con qualche fotogramma di ritardo.",
+                "No dibuja los objetos que no cubrieron ningún píxel en los últimos fotogramas (se comprueban de nuevo cada pocos fotogramas). Más rápido en GPU débiles. Suave dibuja todo mientras la cámara se mueve, así que al girar no aparecen objetos tarde; Agresivo ahorra más, pero los objetos que entran en vista pueden aparecer unos fotogramas tarde.",
+                "Não desenha objetos que não cobriram nenhum pixel nos últimos quadros (verificados de novo a cada poucos quadros). Mais rápido em GPUs fracas. Suave desenha tudo enquanto a câmera se move, então girar não causa pop-in; Agressivo economiza mais, mas objetos que entram em vista podem aparecer alguns quadros atrasados.",
+                "Не рисует объекты, которые не заняли ни одного пикселя в последних кадрах (проверяются снова каждые несколько кадров). Быстрее на слабых GPU. «Мягко» рисует всё, пока камера движется, поэтому при повороте ничего не появляется с опозданием; «Агрессивно» экономит больше, но объекты, попадающие в поле зрения, могут появиться на несколько кадров позже.",
+                "直近のフレームで 1 ピクセルも描かれなかった物体を描画しません (数フレームごとに再確認)。性能の低い GPU で速くなります。「控えめ」はカメラが動いている間はすべて描画するため、振り向いても遅れて現れる物体はありません。「積極的」はより節約しますが、視界に入った物体が数フレーム遅れて表示されることがあります。",
+                "최근 프레임에서 픽셀을 하나도 차지하지 않은 물체를 그리지 않습니다(몇 프레임마다 다시 확인). 약한 GPU에서 더 빠릅니다. 부드럽게는 카메라가 움직이는 동안 모두 그리므로 회전할 때 물체가 늦게 나타나지 않습니다. 적극적은 더 많이 절약하지만 시야에 들어온 물체가 몇 프레임 늦게 나타날 수 있습니다.",
+                "不绘制最近几帧中没有覆盖任何像素的物体（每隔几帧重新检测）。在性能较弱的 GPU 上更快。温和模式在镜头移动时绘制所有物体，因此转动镜头不会出现物体延迟出现；激进模式节省更多，但进入视野的物体可能会晚几帧出现。",
+                "不繪製最近幾幀中沒有覆蓋任何像素的物體（每隔幾幀重新檢測）。在效能較弱的 GPU 上更快。溫和模式在鏡頭移動時繪製所有物體，因此轉動鏡頭不會出現物體延遲出現；激進模式節省更多，但進入視野的物體可能會晚幾幀出現。");
+        put("hidden_gentle",
+                "Gentle",
+                "Doux",
+                "Sanft",
+                "Delicato",
+                "Suave",
+                "Suave",
+                "Мягко",
+                "控えめ",
+                "부드럽게",
+                "温和",
+                "溫和");
+        put("hidden_aggr",
+                "Aggressive",
+                "Agressif",
+                "Aggressiv",
+                "Aggressivo",
+                "Agresivo",
+                "Agressivo",
+                "Агрессивно",
+                "積極的",
+                "적극적",
+                "激进",
+                "激進");
+        put("aniso_t",
+                "Anisotropic filtering",
+                "Filtrage anisotrope",
+                "Anisotrope Filterung",
+                "Filtro anisotropico",
+                "Filtrado anisotrópico",
+                "Filtragem anisotrópica",
+                "Анизотропная фильтрация",
+                "異方性フィルタリング",
+                "비등방성 필터링",
+                "各向异性过滤",
+                "非等向性過濾");
+        put("aniso_n",
+                "Keeps floors, walls and roads sharp when seen at a low angle. Higher levels cost a little GPU time (more on Mali). Game default uses what the game asks for.",
+                "Garde nets les sols, murs et routes vus sous un angle rasant. Les niveaux élevés coûtent un peu de temps GPU (plus sur Mali). Par défaut du jeu utilise ce que le jeu demande.",
+                "Hält Böden, Wände und Wege aus flachem Blickwinkel scharf. Höhere Stufen kosten etwas GPU-Zeit (mehr auf Mali). Spielstandard nimmt, was das Spiel verlangt.",
+                "Mantiene nitidi pavimenti, muri e strade visti da un angolo radente. I livelli più alti costano un po' di tempo GPU (di più su Mali). Predefinito del gioco usa ciò che chiede il gioco.",
+                "Mantiene nítidos los suelos, muros y caminos vistos desde un ángulo bajo. Los niveles altos cuestan algo de tiempo de GPU (más en Mali). Predeterminado del juego usa lo que pide el juego.",
+                "Mantém nítidos pisos, paredes e caminhos vistos de ângulo baixo. Níveis mais altos custam um pouco de tempo de GPU (mais em Mali). Padrão do jogo usa o que o jogo pede.",
+                "Сохраняет чёткость полов, стен и дорог под острым углом обзора. Высокие уровни немного нагружают GPU (сильнее на Mali). «Как в игре» использует то, что запрашивает игра.",
+                "床・壁・道を浅い角度から見てもくっきり保ちます。高いレベルほど GPU 負荷が少し増えます (Mali ではより大きく)。「ゲーム標準」はゲームの指定どおりです。",
+                "낮은 각도에서 본 바닥, 벽, 길을 선명하게 유지합니다. 높은 단계일수록 GPU 시간이 조금 더 듭니다(Mali에서는 더 많이). 게임 기본값은 게임이 요청하는 값을 씁니다.",
+                "以较低角度观看时让地面、墙壁和道路保持清晰。等级越高 GPU 负担略大（Mali 上更明显）。游戏默认使用游戏自身的设定。",
+                "以較低角度觀看時讓地面、牆壁和道路保持清晰。等級越高 GPU 負擔略大（Mali 上更明顯）。遊戲預設使用遊戲本身的設定。");
+        put("aniso_game",
+                "Game default",
+                "Par défaut du jeu",
+                "Spielstandard",
+                "Predefinito del gioco",
+                "Predeterminado del juego",
+                "Padrão do jogo",
+                "Как в игре",
+                "ゲーム標準",
+                "게임 기본값",
+                "游戏默认",
+                "遊戲預設");
+        put("texc_t",
+                "Texture disk cache",
+                "Cache disque des textures",
+                "Textur-Cache auf dem Speicher",
+                "Cache texture su disco",
+                "Caché de texturas en disco",
+                "Cache de texturas em disco",
+                "Дисковый кэш текстур",
+                "テクスチャのディスクキャッシュ",
+                "텍스처 디스크 캐시",
+                "纹理磁盘缓存",
+                "紋理磁碟快取");
+        put("texc_n",
+                "Saves textures converted to ETC2 or ASTC in DSRNative/cache, so later visits to an area skip the conversion (shorter freezes when loading). Only used on GPUs without BC textures.",
+                "Enregistre les textures converties en ETC2 ou ASTC dans DSRNative/cache : les visites suivantes d'une zone sautent la conversion (gels plus courts au chargement). Utilisé seulement sur les GPU sans textures BC.",
+                "Speichert nach ETC2 oder ASTC umgewandelte Texturen in DSRNative/cache, damit spätere Besuche eines Gebiets die Umwandlung überspringen (kürzere Hänger beim Laden). Nur auf GPUs ohne BC-Texturen.",
+                "Salva le texture convertite in ETC2 o ASTC in DSRNative/cache, così le visite successive a un'area saltano la conversione (blocchi più brevi al caricamento). Usato solo sulle GPU senza texture BC.",
+                "Guarda las texturas convertidas a ETC2 o ASTC en DSRNative/cache, para que las siguientes visitas a una zona se salten la conversión (congelones más cortos al cargar). Solo se usa en GPU sin texturas BC.",
+                "Salva as texturas convertidas para ETC2 ou ASTC em DSRNative/cache, para que as próximas visitas a uma área pulem a conversão (travadas mais curtas ao carregar). Só é usado em GPUs sem texturas BC.",
+                "Сохраняет текстуры, преобразованные в ETC2 или ASTC, в DSRNative/cache, чтобы при следующих посещениях локации преобразование пропускалось (короче зависания при загрузке). Только для GPU без BC-текстур.",
+                "ETC2 や ASTC に変換したテクスチャを DSRNative/cache に保存し、同じエリアを次に訪れたときは変換を省きます (読み込み時の停止が短くなります)。BC テクスチャ非対応の GPU でのみ使われます。",
+                "ETC2나 ASTC로 변환한 텍스처를 DSRNative/cache에 저장해, 같은 지역을 다시 방문할 때 변환을 건너뜁니다(로딩 시 멈춤이 짧아짐). BC 텍스처를 지원하지 않는 GPU에서만 사용됩니다.",
+                "将转换为 ETC2 或 ASTC 的纹理保存到 DSRNative/cache，之后再次进入同一区域时跳过转换（加载时卡顿更短）。仅在不支持 BC 纹理的 GPU 上使用。",
+                "將轉換為 ETC2 或 ASTC 的紋理儲存到 DSRNative/cache，之後再次進入同一區域時略過轉換（載入時卡頓更短）。僅在不支援 BC 紋理的 GPU 上使用。");
+        put("geo_t",
+                "Geometry cache",
+                "Cache de géométrie",
+                "Geometrie-Cache",
+                "Cache della geometria",
+                "Caché de geometría",
+                "Cache de geometria",
+                "Кэш геометрии",
+                "ジオメトリキャッシュ",
+                "지오메트리 캐시",
+                "几何缓存",
+                "幾何快取");
+        put("geo_n",
+                "Memory for the level's vertex data kept on the GPU. Smaller uses less RAM (for phones with 4 GB), but it fills up sooner and is emptied and refilled with a short stutter each time. Performance mode sets 96 MB.",
+                "Mémoire pour les données de sommets du niveau gardées sur le GPU. Plus petit = moins de RAM (pour les téléphones de 4 Go), mais le cache se remplit plus vite et est vidé puis rechargé, avec une courte saccade à chaque fois. Le mode performance met 96 Mo.",
+                "Speicher für die Vertexdaten des Levels, die auf der GPU bleiben. Kleiner braucht weniger RAM (für Handys mit 4 GB), füllt sich aber schneller und wird dann geleert und neu gefüllt, jedes Mal mit einem kurzen Ruckler. Der Leistungsmodus stellt 96 MB ein.",
+                "Memoria per i dati dei vertici del livello tenuti sulla GPU. Più piccola usa meno RAM (per telefoni da 4 GB), ma si riempie prima e viene svuotata e ricaricata con un breve scatto ogni volta. La modalità prestazioni imposta 96 MB.",
+                "Memoria para los datos de vértices del nivel guardados en la GPU. Más pequeña usa menos RAM (para teléfonos de 4 GB), pero se llena antes y se vacía y recarga con un breve tirón cada vez. El modo rendimiento pone 96 MB.",
+                "Memória para os dados de vértices do nível mantidos na GPU. Menor usa menos RAM (para celulares de 4 GB), mas enche mais rápido e é esvaziada e recarregada com um breve travamento a cada vez. O modo desempenho define 96 MB.",
+                "Память для данных вершин уровня, хранящихся на GPU. Меньший размер — меньше ОЗУ (для телефонов с 4 ГБ), но кэш быстрее заполняется и очищается с повторной загрузкой, каждый раз с короткой заминкой. Режим производительности ставит 96 МБ.",
+                "GPU 上に保持するステージの頂点データ用メモリ。小さいほど RAM の使用量が減ります (4 GB の端末向け) が、早くいっぱいになり、そのたびに空にして読み直すため短いカクつきが起きます。パフォーマンスモードは 96 MB にします。",
+                "GPU에 보관하는 레벨 정점 데이터용 메모리입니다. 작을수록 RAM을 덜 쓰지만(4 GB 휴대폰용), 더 빨리 가득 차서 비우고 다시 채울 때마다 짧은 끊김이 생깁니다. 성능 모드는 96 MB로 설정합니다.",
+                "保存在 GPU 上的关卡顶点数据所用内存。越小占用 RAM 越少（适合 4 GB 手机），但会更快填满，每次清空并重新填充时都会短暂卡顿。性能模式会设为 96 MB。",
+                "保存在 GPU 上的關卡頂點資料所用記憶體。越小佔用 RAM 越少（適合 4 GB 手機），但會更快填滿，每次清空並重新填充時都會短暫卡頓。效能模式會設為 96 MB。");
+        put("post_t",
+                "Lighter post-processing",
+                "Post-traitement allégé",
+                "Leichtere Nachbearbeitung",
+                "Post-elaborazione leggera",
+                "Posprocesado ligero",
+                "Pós-processamento leve",
+                "Облегчённая постобработка",
+                "軽量ポストプロセス",
+                "가벼운 후처리",
+                "轻量后期处理",
+                "輕量後期處理");
+        put("post_n",
+                "Turns off ambient occlusion, depth of field, camera motion blur, light shafts and bloom: much less work for weaker GPUs, a slightly flatter picture. Performance mode turns it on for GPUs without BC support.",
+                "Désactive l'occlusion ambiante, la profondeur de champ, le flou de mouvement de la caméra, les rayons de lumière et le bloom : bien moins de travail pour les GPU modestes, une image un peu plus plate. Le mode performance l'active pour les GPU sans prise en charge BC.",
+                "Schaltet Umgebungsverdeckung, Tiefenschärfe, Kamera-Bewegungsunschärfe, Lichtstrahlen und Bloom ab: viel weniger Arbeit für schwächere GPUs, ein etwas flacheres Bild. Der Leistungsmodus schaltet es bei GPUs ohne BC-Unterstützung ein.",
+                "Disattiva occlusione ambientale, profondità di campo, sfocatura di movimento della telecamera, raggi di luce e bloom: molto meno lavoro per le GPU più deboli, un'immagine un po' più piatta. La modalità prestazioni lo attiva sulle GPU senza supporto BC.",
+                "Desactiva la oclusión ambiental, la profundidad de campo, el desenfoque de movimiento de cámara, los rayos de luz y el bloom: mucho menos trabajo para GPU modestas, una imagen algo más plana. El modo rendimiento lo activa en GPU sin soporte BC.",
+                "Desliga a oclusão de ambiente, a profundidade de campo, o desfoque de movimento da câmera, os raios de luz e o bloom: bem menos trabalho para GPUs mais fracas, uma imagem um pouco mais plana. O modo desempenho liga isso em GPUs sem suporte a BC.",
+                "Отключает фоновое затенение, глубину резкости, размытие при движении камеры, лучи света и свечение (bloom): намного меньше работы для слабых GPU, картинка чуть более плоская. Режим производительности включает это на GPU без поддержки BC.",
+                "アンビエントオクルージョン、被写界深度、カメラのモーションブラー、光芒、ブルームをオフにします。性能の低い GPU の負荷が大きく下がり、画面はやや平坦になります。パフォーマンスモードは BC 非対応の GPU でこれをオンにします。",
+                "앰비언트 오클루전, 피사계 심도, 카메라 모션 블러, 빛줄기, 블룸을 끕니다. 약한 GPU의 작업이 크게 줄고 화면은 약간 평평해집니다. 성능 모드는 BC를 지원하지 않는 GPU에서 이 옵션을 켭니다.",
+                "关闭环境光遮蔽、景深、镜头动态模糊、光束和泛光：大幅减轻较弱 GPU 的负担，画面略显平淡。性能模式会在不支持 BC 的 GPU 上开启此项。",
+                "關閉環境光遮蔽、景深、鏡頭動態模糊、光束和泛光：大幅減輕較弱 GPU 的負擔，畫面略顯平淡。效能模式會在不支援 BC 的 GPU 上開啟此項。");
+        put("perm_t",
+                "Storage access needed",
+                "Accès au stockage requis",
+                "Speicherzugriff erforderlich",
+                "Accesso alla memoria necessario",
+                "Se necesita acceso al almacenamiento",
+                "Acesso ao armazenamento necessário",
+                "Нужен доступ к хранилищу",
+                "ストレージへのアクセスが必要です",
+                "저장공간 접근 권한 필요",
+                "需要存储访问权限",
+                "需要儲存空間存取權");
+        put("perm_n",
+                "DSR Native keeps the game files, your saves and its settings in Download/DSRNative. Turn on \"All files access\" for DSR Native on the next screen, then come back.",
+                "DSR Native garde les fichiers du jeu, vos sauvegardes et ses réglages dans Download/DSRNative. Activez « Accès à tous les fichiers » pour DSR Native sur l'écran suivant, puis revenez.",
+                "DSR Native speichert die Spieldateien, deine Spielstände und seine Einstellungen in Download/DSRNative. Aktiviere auf dem nächsten Bildschirm „Zugriff auf alle Dateien“ für DSR Native und kehre dann zurück.",
+                "DSR Native tiene i file del gioco, i tuoi salvataggi e le sue impostazioni in Download/DSRNative. Attiva \"Accesso a tutti i file\" per DSR Native nella schermata successiva, poi torna qui.",
+                "DSR Native guarda los archivos del juego, tus partidas y sus ajustes en Download/DSRNative. Activa «Acceso a todos los archivos» para DSR Native en la siguiente pantalla y vuelve.",
+                "O DSR Native guarda os arquivos do jogo, seus saves e as configurações em Download/DSRNative. Ative \"Acesso a todos os arquivos\" para o DSR Native na próxima tela e depois volte.",
+                "DSR Native хранит файлы игры, ваши сохранения и настройки в Download/DSRNative. Включите «Доступ ко всем файлам» для DSR Native на следующем экране и вернитесь.",
+                "DSR Native はゲームファイル、セーブデータ、設定を Download/DSRNative に保存します。次の画面で DSR Native の「すべてのファイルへのアクセス」をオンにしてから戻ってください。",
+                "DSR Native는 게임 파일, 세이브, 설정을 Download/DSRNative에 보관합니다. 다음 화면에서 DSR Native의 '모든 파일 액세스'를 켠 뒤 돌아오세요.",
+                "DSR Native 将游戏文件、存档和设置保存在 Download/DSRNative。请在下一个界面为 DSR Native 开启“所有文件访问权限”，然后返回。",
+                "DSR Native 將遊戲檔案、存檔和設定保存在 Download/DSRNative。請在下一個畫面為 DSR Native 開啟「所有檔案存取權」，然後返回。");
+        put("perm_open",
+                "Open settings",
+                "Ouvrir les réglages",
+                "Einstellungen öffnen",
+                "Apri impostazioni",
+                "Abrir ajustes",
+                "Abrir configurações",
+                "Открыть настройки",
+                "設定を開く",
+                "설정 열기",
+                "打开设置",
+                "開啟設定");
+        put("perm_later",
+                "Not now",
+                "Plus tard",
+                "Nicht jetzt",
+                "Non ora",
+                "Ahora no",
+                "Agora não",
+                "Не сейчас",
+                "後で",
+                "나중에",
+                "以后再说",
+                "稍後");
+        put("fps_unl",
+                "Refresh rate (experimental)",
+                "Fréquence de l'écran (expérimental)",
+                "Bildwiederholrate (experimentell)",
+                "Frequenza dello schermo (sperimentale)",
+                "Frecuencia de pantalla (experimental)",
+                "Taxa de atualização (experimental)",
+                "Частота экрана (эксперимент.)",
+                "リフレッシュレート (実験的)",
+                "화면 주사율 (실험적)",
+                "屏幕刷新率 (实验性)",
+                "螢幕更新率 (實驗性)");
+        put("fps_unl_n",
+                "Refresh rate (experimental): as many fps as your screen's refresh rate (%d Hz). Above 60 fps the game's physics can misbehave (ladders, jumps, falling, some animations).",
+                "Fréquence de l'écran (expérimental) : autant d'IPS que la fréquence de votre écran (%d Hz). Au-delà de 60 IPS, la physique du jeu peut se dérégler (échelles, sauts, chutes, certaines animations).",
+                "Bildwiederholrate (experimentell): so viele fps wie die Bildwiederholrate deines Bildschirms (%d Hz). Über 60 fps kann die Physik des Spiels fehlerhaft werden (Leitern, Sprünge, Stürze, manche Animationen).",
+                "Frequenza dello schermo (sperimentale): tanti FPS quanti la frequenza del tuo schermo (%d Hz). Oltre 60 FPS la fisica del gioco può comportarsi male (scale, salti, cadute, alcune animazioni).",
+                "Frecuencia de pantalla (experimental): tantos FPS como la frecuencia de tu pantalla (%d Hz). Por encima de 60 FPS la física del juego puede fallar (escaleras, saltos, caídas, algunas animaciones).",
+                "Taxa de atualização (experimental): tantos FPS quanto a taxa de atualização da tela (%d Hz). Acima de 60 FPS a física do jogo pode falhar (escadas, pulos, quedas, algumas animações).",
+                "Частота экрана (эксперимент.): столько FPS, какова частота обновления экрана (%d Гц). Выше 60 FPS физика игры может работать неправильно (лестницы, прыжки, падения, некоторые анимации).",
+                "リフレッシュレート (実験的): 画面のリフレッシュレート (%d Hz) と同じ fps。60 fps を超えると、ゲームの物理挙動がおかしくなることがあります (はしご、ジャンプ、落下、一部のアニメーション)。",
+                "화면 주사율 (실험적): 화면 주사율(%d Hz)만큼의 fps. 60fps를 넘으면 게임 물리가 이상해질 수 있습니다(사다리, 점프, 낙하, 일부 애니메이션).",
+                "屏幕刷新率 (实验性)：帧率与屏幕刷新率 (%d Hz) 相同。超过 60 FPS 时游戏物理可能出错（梯子、跳跃、坠落、部分动画）。",
+                "螢幕更新率 (實驗性)：幀率與螢幕更新率 (%d Hz) 相同。超過 60 FPS 時遊戲物理可能出錯（梯子、跳躍、墜落、部分動畫）。");
+        put("quit", "Quit", "Quitter", "Beenden", "Esci", "Salir", "Sair", "Выход", "終了", "종료", "退出", "結束");
+        put("exit_t", "Exit game", "Quitter le jeu", "Spiel beenden", "Esci dal gioco", "Salir del juego", "Sair do jogo",
+                "Выйти из игры", "ゲームを終了", "게임 종료", "退出游戏", "結束遊戲");
+        put("exit_q",
+                "Close the game now? The game saves automatically; if the saving icon is showing, wait for it to disappear first.",
+                "Fermer le jeu maintenant ? Le jeu sauvegarde automatiquement ; si l'icône de sauvegarde est affichée, attendez qu'elle disparaisse.",
+                "Spiel jetzt schließen? Das Spiel speichert automatisch; wird das Speichersymbol angezeigt, warte, bis es verschwindet.",
+                "Chiudere il gioco ora? Il gioco salva automaticamente; se è visibile l'icona di salvataggio, attendi che scompaia.",
+                "¿Cerrar el juego ahora? El juego guarda automáticamente; si se ve el icono de guardado, espera a que desaparezca.",
+                "Fechar o jogo agora? O jogo salva automaticamente; se o ícone de salvamento estiver aparecendo, espere ele sumir.",
+                "Закрыть игру сейчас? Игра сохраняется автоматически; если виден значок сохранения, дождитесь, пока он исчезнет.",
+                "ゲームを終了しますか？ ゲームは自動でセーブされます。セーブ中のアイコンが表示されている場合は、消えるまで待ってください。",
+                "지금 게임을 종료할까요? 게임은 자동으로 저장됩니다. 저장 아이콘이 보이면 사라질 때까지 기다리세요.",
+                "现在关闭游戏吗？游戏会自动存档；如果正在显示存档图标，请等它消失后再退出。",
+                "現在關閉遊戲嗎？遊戲會自動存檔；如果正在顯示存檔圖示，請等它消失後再結束。");
+        put("exit_yes", "Exit", "Quitter", "Beenden", "Esci", "Salir", "Sair", "Выйти", "終了", "종료", "退出", "結束");
         put("cancel", "Cancel", "Annuler", "Abbrechen", "Annulla", "Cancelar", "Cancelar", "Отмена", "キャンセル", "취소",
                 "取消", "取消");
 
@@ -798,6 +1591,47 @@ final class Strings {
                 "Язык игры изменится при следующем запуске.", "ゲームの言語は次回起動時に切り替わります。",
                 "게임 언어는 다음에 게임을 시작할 때 바뀝니다.", "游戏语言将在下次启动游戏时切换。", "遊戲語言將在下次啟動遊戲時切換。");
 
+        put("tip_swipe", "Or swipe in from the left edge of the screen (or press Back).",
+                "Ou balayez depuis le bord gauche de l'écran (ou appuyez sur Retour).",
+                "Oder vom linken Bildschirmrand nach rechts wischen (oder Zurück drücken).",
+                "Oppure scorri dal bordo sinistro dello schermo (o premi Indietro).",
+                "O desliza desde el borde izquierdo de la pantalla (o pulsa Atrás).",
+                "Ou deslize a partir da borda esquerda da tela (ou toque em Voltar).",
+                "Или проведите от левого края экрана (или нажмите «Назад»).",
+                "または画面の左端から右へスワイプ（または「戻る」）。",
+                "또는 화면 왼쪽 가장자리에서 오른쪽으로 밀기(또는 뒤로 가기).",
+                "或从屏幕左边缘向右滑动（或按返回）。", "或從螢幕左邊緣向右滑動（或按返回）。");
+        put("skin_t", "Skin", "Apparence", "Aussehen", "Aspetto", "Aspecto", "Aparência", "Оформление", "スキン",
+                "스킨", "外观", "外觀");
+        put("skin_n", "The Dark Souls skin is by v39192503-ux. Your own: a folder of PNG images in Download/DSRNative/skins (see README.txt there); it shows up here.",
+                "L'apparence Dark Souls est de v39192503-ux. La vôtre : un dossier d'images PNG dans Download/DSRNative/skins (voir README.txt) ; il apparaît ici.",
+                "Das Dark-Souls-Aussehen stammt von v39192503-ux. Eigenes: ein Ordner mit PNG-Bildern in Download/DSRNative/skins (siehe README.txt dort); er erscheint hier.",
+                "L'aspetto Dark Souls è di v39192503-ux. Il tuo: una cartella di immagini PNG in Download/DSRNative/skins (vedi README.txt); comparirà qui.",
+                "El aspecto Dark Souls es de v39192503-ux. El tuyo: una carpeta de imágenes PNG en Download/DSRNative/skins (consulta README.txt); aparecerá aquí.",
+                "A aparência Dark Souls é de v39192503-ux. A sua: uma pasta de imagens PNG em Download/DSRNative/skins (veja README.txt); ela aparece aqui.",
+                "Оформление Dark Souls — автор v39192503-ux. Своё: папка с PNG-изображениями в Download/DSRNative/skins (см. README.txt там); оно появится здесь.",
+                "Dark Souls スキンの作者は v39192503-ux です。自作スキン：Download/DSRNative/skins に PNG 画像のフォルダーを置くと（README.txt 参照）ここに表示されます。",
+                "Dark Souls 스킨 제작: v39192503-ux. 나만의 스킨: Download/DSRNative/skins에 PNG 이미지 폴더를 넣으면(README.txt 참고) 여기에 표시됩니다.",
+                "Dark Souls 外观作者：v39192503-ux。自制外观：在 Download/DSRNative/skins 放一个 PNG 图片文件夹（见其中的 README.txt），即会显示在这里。",
+                "Dark Souls 外觀作者：v39192503-ux。自製外觀：在 Download/DSRNative/skins 放一個 PNG 圖片資料夾（見其中的 README.txt），即會顯示在這裡。");
+        put("skin_ds", "Dark Souls", "Dark Souls", "Dark Souls", "Dark Souls", "Dark Souls", "Dark Souls", "Dark Souls",
+                "Dark Souls", "Dark Souls", "Dark Souls", "Dark Souls");
+        put("skin_classic", "Classic", "Classique", "Klassisch", "Classico", "Clásico", "Clássico", "Классическое",
+                "クラシック", "클래식", "经典", "經典");
+        put("cheat_crash_t", "Cheats turned off", "Codes de triche désactivés", "Cheats ausgeschaltet",
+                "Trucchi disattivati", "Trucos desactivados", "Trapaças desligadas", "Читы отключены",
+                "チートをオフにしました", "치트를 껐습니다", "已关闭作弊码", "已關閉作弊碼");
+        put("cheat_crash", "The game crashed last time soon after these cheats started: %s.\n\nThey have been turned off so the game can run. Cheats made for another version or edition of the game (or that change its code in ways DSR Native does not support) often crash it. You can turn them back on in the Cheats tab.",
+                "Le jeu a planté la dernière fois peu après le démarrage de ces codes : %s.\n\nIls ont été désactivés pour que le jeu puisse tourner. Les codes faits pour une autre version ou édition du jeu (ou qui modifient son code d'une façon que DSR Native ne prend pas en charge) le font souvent planter. Vous pouvez les réactiver dans l'onglet Codes de triche.",
+                "Das Spiel ist beim letzten Mal kurz nach dem Start dieser Cheats abgestürzt: %s.\n\nSie wurden ausgeschaltet, damit das Spiel läuft. Cheats für eine andere Version oder Edition des Spiels (oder die seinen Code auf eine Weise ändern, die DSR Native nicht unterstützt) bringen es oft zum Absturz. Im Cheats-Tab kannst du sie wieder einschalten.",
+                "L'ultima volta il gioco si è bloccato poco dopo l'avvio di questi trucchi: %s.\n\nSono stati disattivati perché il gioco possa funzionare. I trucchi creati per un'altra versione o edizione del gioco (o che ne modificano il codice in modi non supportati da DSR Native) spesso lo fanno bloccare. Puoi riattivarli nella scheda Trucchi.",
+                "La última vez el juego se cerró poco después de que empezaran estos trucos: %s.\n\nSe han desactivado para que el juego funcione. Los trucos hechos para otra versión o edición del juego (o que cambian su código de formas que DSR Native no admite) suelen cerrarlo. Puedes volver a activarlos en la pestaña Trucos.",
+                "Da última vez o jogo travou logo depois que estas trapaças começaram: %s.\n\nElas foram desligadas para que o jogo funcione. Trapaças feitas para outra versão ou edição do jogo (ou que mudam o código dele de formas que o DSR Native não suporta) costumam travá-lo. Você pode ligá-las de novo na aba Trapaças.",
+                "В прошлый раз игра вылетела вскоре после запуска этих читов: %s.\n\nОни отключены, чтобы игра могла работать. Читы для другой версии или издания игры (или меняющие её код так, как DSR Native не поддерживает) часто приводят к вылету. Включить их снова можно на вкладке «Читы».",
+                "前回、これらのチートの開始直後にゲームがクラッシュしました：%s。\n\nゲームを動かせるようオフにしました。別のバージョンやエディション用のチート（または DSR Native が対応しない形でコードを変更するもの）はクラッシュの原因になりがちです。チートタブで再びオンにできます。",
+                "지난번에 이 치트들이 시작된 직후 게임이 종료되었습니다: %s.\n\n게임이 실행되도록 껐습니다. 다른 버전이나 에디션용 치트(또는 DSR Native가 지원하지 않는 방식으로 코드를 바꾸는 치트)는 자주 게임을 종료시킵니다. 치트 탭에서 다시 켤 수 있습니다.",
+                "上次这些作弊码开始运行后不久游戏就崩溃了：%s。\n\n已将它们关闭，以便游戏可以运行。为其他版本或版本类型制作的作弊码（或以 DSR Native 不支持的方式修改游戏代码的作弊码）经常导致崩溃。可在“作弊码”标签中重新打开。",
+                "上次這些作弊碼開始執行後不久遊戲就當機了：%s。\n\n已將它們關閉，讓遊戲可以執行。為其他版本或版本類型製作的作弊碼（或以 DSR Native 不支援的方式修改遊戲程式碼的作弊碼）經常導致當機。可在「作弊碼」分頁中重新開啟。");
         // ---- First launch
         put("tip_t", "Settings menu", "Menu des paramètres", "Einstellungsmenü", "Menu impostazioni", "Menú de ajustes",
                 "Menu de configurações", "Меню настроек", "設定メニュー", "설정 메뉴", "设置菜单", "設定選單");

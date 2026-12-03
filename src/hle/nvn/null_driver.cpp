@@ -12,11 +12,14 @@
 #include <cstring>
 #include <map>
 #include <mutex>
+#include <string>
+#include <vector>
 #include <unordered_map>
 #include <thread>
 
 #include "common/platform.h"
 #include "common/log.h"
+#include "common/profiler.h"
 #include "hle/nvn.h"
 #include "hle/nvn/backend.h"
 #include "runtime/runtime.h"
@@ -24,6 +27,8 @@
 #include "hle/nvn/state.h"
 #include "hle/nvn/shader_dump.h"
 #include "hle/nvn/nvn_types.h"
+#include "hle/fs.h"
+#include "hle/game_steps.h"
 #include "hle/os/os.h"
 
 namespace dsr::hle::nvn {
@@ -57,6 +62,14 @@ FormatInfo GetFormatInfo(int f) {
     return {1, 1, 8};                           // unknown: generous
 }
 
+// Bumped when registered memory shrinks (a pool destroyed or re-created smaller): GuestRangeValid's per-thread
+// caches (backend.h) start over.
+std::atomic<uint64_t> g_pool_ranges_version{1};
+namespace {
+std::atomic<uint64_t> g_pool_ranges_added{0};  // pools created: refreshes the pool list, keeps the caches
+std::atomic<uint64_t> g_pool_removed_stat{0}, g_range_evicted{0};
+}  // namespace
+
 namespace {
 constexpr const char* kTag = "nvn.null";
 
@@ -74,6 +87,66 @@ size_t AlignUp(size_t v, size_t a) { return (v + a - 1) / a * a; }
 size_t StorageSize(const TextureState& t) { return AlignUp(std::max<size_t>(ComputeLayout(t).total, 512), 512); }
 
 uintptr_t PoolBase(const void* pool) { return reinterpret_cast<uintptr_t>(g_pools.Copy(pool).storage); }
+
+// ---- face texture diagnostics (see IsWatchedTexture) ----------------------------------------------------
+struct Watched {
+    uint64_t addr = 0;
+    size_t size = 0;
+    uint64_t hash = 0;
+    int changes = 0;
+};
+std::mutex g_watch_mutex;
+std::vector<Watched> g_watched;
+std::atomic<int> g_watch_count{0};
+
+uint64_t HashBytes(const uint8_t* p, size_t n) {
+    uint64_t h = 1469598103934665603ull;
+    for (size_t i = 0; i < n; i += 8) {
+        uint64_t v;
+        memcpy(&v, p + i, std::min<size_t>(8, n - i));
+        h = (h ^ v) * 1099511628211ull;
+    }
+    return h;
+}
+
+// The guest code that called into NVN: return addresses up the guest's frame-record chain, as main+offset.
+std::string GuestCallers(const void* host_frame) {
+    const loader::Module& m = dsr::GetRuntime().main;
+    std::string out;
+    const uint64_t* fp = static_cast<const uint64_t*>(host_frame);
+    const uintptr_t lo = reinterpret_cast<uintptr_t>(host_frame);
+    for (int depth = 0; depth < 10 && fp; depth++) {
+        const uintptr_t next = uintptr_t(fp[0]), ra = uintptr_t(fp[1]);
+        if (m.Contains(ra)) {
+            char buf[32];
+            snprintf(buf, sizeof(buf), " main+0x%lx", (unsigned long)(ra - m.base()));
+            out += buf;
+        }
+        // Frame records go up the same stack: stop at anything that does not.
+        if (next <= uintptr_t(fp) || next > lo + (1u << 20) || (next & 15)) break;
+        fp = reinterpret_cast<const uint64_t*>(next);
+    }
+    return out.empty() ? " (unknown)" : out;
+}
+
+void WatchTexture(const TextureState& t, uint64_t addr, const void* host_frame) {
+    const size_t size = ComputeLayout(t).total;
+    const int n = g_watch_count.fetch_add(1);
+    MemoryPoolState pool = g_pools.Copy(t.pool);
+    const uint64_t hash = GuestRangeValid(addr, size) ? HashBytes(reinterpret_cast<const uint8_t*>(addr), size) : 0;
+    if (n < 24)
+        LOGI(kTag, "face texture diagnostics: %dx%d format %d (flags 0x%x, levels %d, stride %d) created @%llx, pool flags "
+             "0x%x, memory hash %016llx, from%s", t.width, t.height, t.format, t.flags, t.levels, t.stride,
+             (unsigned long long)addr, pool.flags, (unsigned long long)hash, GuestCallers(host_frame).c_str());
+    std::lock_guard<std::mutex> lk(g_watch_mutex);
+    for (Watched& w : g_watched)
+        if (w.addr == addr) {
+            w = {addr, size, hash, 0};
+            return;
+        }
+    if (g_watched.size() >= 8) g_watched.erase(g_watched.begin());
+    g_watched.push_back({addr, size, hash, 0});
+}
 
 // ---- device ----------------------------------------------------------------------------------------
 // Returns 0 so getters that fall back to it never hand garbage to the game.
@@ -153,15 +226,35 @@ void PoolBuilderSetStorage(void* b, void* mem, size_t size) {
 }
 std::mutex g_pool_range_mutex;
 std::map<uintptr_t, size_t> g_pool_ranges;  // storage base -> size
-std::atomic<uint64_t> g_pool_ranges_version{1};  // bumped on every change (GuestRangeValid's per-thread cache)
+// The memory that left the pool list, by the version it was removed under (g_pool_range_mutex): a thread that
+// sees the version change drops only the cached blocks that overlapped it and keeps the rest. Destroying a few
+// hundred pools at once (a level's assets unloaded) emptied every thread's cache, and the render thread then
+// spent ~50 ms finding its pools again. A thread more than kRemovedLog versions behind starts over.
+struct RemovedRange {
+    uint64_t version;
+    uintptr_t lo, hi;
+};
+constexpr size_t kRemovedLog = 4096;
+RemovedRange g_removed_log[kRemovedLog];
+void LogRemoved(uintptr_t lo, uintptr_t hi) {  // g_pool_range_mutex held
+    const uint64_t v = ++g_pool_ranges_version;
+    g_removed_log[v % kRemovedLog] = {v, lo, hi};
+}
 
 bool PoolInitialize(void* pool, const void* b) {
     MemoryPoolState s = g_pool_builders.Copy(b);
     g_pools.Get(pool) = s;
     if (s.storage) {
         std::lock_guard<std::mutex> lk(g_pool_range_mutex);
-        g_pool_ranges[reinterpret_cast<uintptr_t>(s.storage)] = s.size;
-        g_pool_ranges_version++;
+        auto [it, fresh] = g_pool_ranges.try_emplace(reinterpret_cast<uintptr_t>(s.storage), s.size);
+        if (!fresh && it->second != s.size) {  // re-created at the same address without being destroyed
+            if (s.size < it->second)
+                LogRemoved(it->first + s.size, it->first + it->second);
+            it->second = s.size;
+        }
+        // A new pool leaves every cached answer true: only the pool list is refreshed (on a thread's next miss),
+        // the per-thread caches are kept (they were emptied on every pool the game created).
+        g_pool_ranges_added.fetch_add(1, std::memory_order_release);
     }
     return true;
 }
@@ -169,8 +262,12 @@ void PoolFinalize(void* pool) {
     MemoryPoolState s = g_pools.Copy(pool);
     if (s.storage) {
         std::lock_guard<std::mutex> lk(g_pool_range_mutex);
-        g_pool_ranges.erase(reinterpret_cast<uintptr_t>(s.storage));
-        g_pool_ranges_version++;
+        const auto it = g_pool_ranges.find(reinterpret_cast<uintptr_t>(s.storage));
+        if (it != g_pool_ranges.end()) {
+            LogRemoved(it->first, it->first + it->second);
+            g_pool_ranges.erase(it);
+        }
+        g_pool_removed_stat.fetch_add(1, std::memory_order_relaxed);
     }
     g_pools.Erase(pool);
 }
@@ -211,7 +308,18 @@ struct ShaderData {
     uint64_t address;
     const void* control;
 };
+// Stalled loads (issue #134): the game's main thread kept running a shader-bundle load (.vpo / .fpo programs,
+// main+0x1bb83c in the Thor's version) while the loading screen never ended. Counted per 10 s: whether the same
+// programs are made again and again (a load that is retried) or new ones (a load that is slow).
+std::atomic<uint64_t> g_set_shaders{0}, g_set_shaders_again{0};
+std::mutex g_set_shaders_mutex;
+std::unordered_map<uint64_t, uint32_t> g_set_shaders_seen;  // code address -> times set
 bool ProgramSetShaders(void* program, int count, const ShaderData* stages) {
+    g_set_shaders.fetch_add(1, std::memory_order_relaxed);
+    if (stages && count > 0) {
+        std::lock_guard<std::mutex> lk(g_set_shaders_mutex);
+        if (g_set_shaders_seen[stages[0].address]++) g_set_shaders_again.fetch_add(1, std::memory_order_relaxed);
+    }
     for (int i = 0; i < count && stages; i++) {
         uint64_t a = stages[i].address;
         size_t n = BufferBytesFrom(a);
@@ -365,6 +473,8 @@ bool TexInitialize(void* tex, const void* b) {
         std::lock_guard<std::mutex> lk(g_tex_addr_mutex);
         g_tex_by_addr[PoolBase(t.pool) + uint64_t(t.offset)] = t;
     }
+    if (t.pool && t.width == 128 && t.height == 128 && t.format == 37 && t.target == kTarget2D)
+        WatchTexture(t, PoolBase(t.pool) + uint64_t(t.offset), __builtin_frame_address(0));
     return true;
 }
 
@@ -388,7 +498,16 @@ uint64_t VideoTextureStorage(uint64_t addr, int w, int h) {
     if (t.width != w || t.height != h) return 0;
     return addr;
 }
-void TexFinalize(void* tex) { g_textures.Erase(tex); }
+void TexFinalize(void* tex) {
+    if (g_watch_count.load(std::memory_order_relaxed)) {
+        const TextureState t = g_textures.Copy(tex);
+        const uint64_t addr = t.pool ? PoolBase(t.pool) + uint64_t(t.offset) : 0;
+        if (addr && IsWatchedTexture(addr))
+            LOGI(kTag, "face texture diagnostics: %dx%d format %d @%llx finalized, from%s", t.width, t.height, t.format,
+                 (unsigned long long)addr, GuestCallers(__builtin_frame_address(0)).c_str());
+    }
+    g_textures.Erase(tex);
+}
 int TexGetWidth(const void* t) { return g_textures.Copy(t).width; }
 int TexGetHeight(const void* t) { return g_textures.Copy(t).height; }
 int TexGetDepth(const void* t) { return g_textures.Copy(t).depth; }
@@ -436,6 +555,9 @@ void TexWriteTexelsStrided(const void* tex, const void* /*view*/, const CopyRegi
         }
     }
     GetBackend().MarkTextureDirty(uint64_t(reinterpret_cast<uintptr_t>(base)));
+    if (IsWatchedTexture(uint64_t(reinterpret_cast<uintptr_t>(base))))
+        LOGI(kTag, "face texture diagnostics: nvnTextureWriteTexels %dx%d into it, from%s", w, h,
+             GuestCallers(__builtin_frame_address(0)).c_str());
     static std::atomic<int> logged{0};
     if (logged.fetch_add(1) < 4)
         LOGI(kTag, "nvnTextureWriteTexels %dx%d at %d,%d into %dx%d format %d", w, h, region->x, region->y, t.width,
@@ -496,11 +618,80 @@ void QueuePresentTexture(void* queue, void* window, int index) {
     {
         const double ms = std::chrono::duration<double, std::milli>(now - last_present).count();
         last_present = now;
+        if (!was_paused) dsr::platform::FrameGraphAdd(0, float(ms));
         ft_sum += ms;
         ft_max = std::max(ft_max, ms);
         ft_n++;
         if (ms > 2.0 * 1000.0 / fps) ft_hitches++;
         step_sum += dsr::GameFrameTime();  // set by the game's frame limiter (60 fps mode)
+
+        // Diagnostics (a loading screen that never ends, G68 log: 90 s after a death with the loader threads idle):
+        // once the game has drawn the world (a frame of 300+ draws), 12 s of light frames (under 200 draws: loading
+        // screens, the title screen) log what every game thread is waiting in; again every 30 s while it lasts (4
+        // times at most), until a frame of 200+ draws. A few log lines; nothing is measured on the way.
+        static uint64_t last_draws = 0;
+        static bool world_seen = false;
+        static double light_s = 0, next_dump_s = 25;
+        static int dumps = 0;
+        const uint64_t draws = Stats().draws, frame_draws = draws - last_draws;
+        last_draws = draws;
+        if (frame_draws >= 300) world_seen = true;
+        // The first load from the title screen counts too (Thor 19:07 log: a first load stalled with the loaders
+        // idle and nothing logged, the world never drawn): before any world frame, after 25 s of light frames.
+        // The stall experiment (issue #134, stall_kick): after 10 s of light frames, every game thread asleep on a
+        // condition variable for 5 s or more is woken once. If a lost wake-up held the loading screen, loading goes
+        // on: the first frame of 200+ draws after it is logged with the time since the kick.
+        // Counted per screen: the title screen (7 draws a frame) is light too, and idling there must not use up the
+        // kick before Continue; a change of 20+ draws a frame starts the count again (3 kicks at most a light spell).
+        static bool kicked = false;
+        static double kick_at_s = -1, screen_s = 0;
+        static uint64_t screen_draws = 0;
+        static int kicks = 0;
+        if (frame_draws >= 200) {
+            if (kick_at_s >= 0)
+                LOGW(kTag, "stall experiment: a frame of %llu draws %.1f s after waking the condition variable sleepers "
+                           "(the loading screen moved on)",
+                     (unsigned long long)frame_draws, light_s - kick_at_s);
+            kick_at_s = -1;
+            kicked = false;
+            kicks = 0;
+            screen_s = 0;
+            light_s = 0;
+            next_dump_s = world_seen ? 12 : 25;
+            dumps = 0;
+        } else {
+            light_s += std::min(ms, 100.0) / 1000.0;  // a pause or a stall counts as one frame
+            if (frame_draws + 20 < screen_draws || frame_draws > screen_draws + 20) {
+                screen_draws = frame_draws;
+                screen_s = 0;
+                kicked = false;
+            }
+            screen_s += std::min(ms, 100.0) / 1000.0;
+            if (!kicked && kicks < 3 && screen_s >= 10.0 && dsr::GetRuntime().config.stall_kick) {
+                kicked = true;
+                kicks++;
+                kick_at_s = light_s;
+                LOGW(kTag, "stall experiment: 10 s on a light screen (%llu draws a frame): waking the threads asleep on condition "
+                           "variables for 5 s or more",
+                     (unsigned long long)frame_draws);
+                const int n = os::KickConditionVariableSleepers(5'000'000'000ll);
+                LOGW(kTag, "stall experiment: woke %d threads", n);
+            }
+            if (light_s >= next_dump_s && dumps < 4) {
+                dumps++;
+                next_dump_s += 30;
+                char why[96];
+                std::snprintf(why, sizeof why, "%.0f s of light frames (%llu draws): a loading screen?", light_s,
+                              (unsigned long long)frame_draws);
+                os::DumpGuestThreads(why);
+                dsr::hle::fs::LogRecentFileActivity();
+                // Which step of the game's map-loading state machine the loading screen sits in (issue #134).
+                dsr::hle::game::LogLoadingSteps();
+                // What the game's main thread loops on meanwhile (its code polls something that never comes:
+                // issue #134, Thor 19:07): its call chains, for reading the game's code at those addresses.
+                dsr::profiler::RequestChains("MainThread", why);
+            }
+        }
     }
     static bool caller_logged = false;
     if (!caller_logged) {
@@ -510,7 +701,14 @@ void QueuePresentTexture(void* queue, void* window, int index) {
         LOGI(kTag, "presenting at up to %d fps (settings); nvnQueuePresentTexture called from main+0x%lx", fps,
              (unsigned long)(m.Contains(ra) ? ra - m.base() : 0));
     }
-    if (next > now)
+    // A second pace at the present, on its own 60.000 fps timeline. Not while the frame limiter paces to the display
+    // (present_mode mailbox): it then starts frames on the screen's refresh grid (59.8 Hz on a Thor), and this one
+    // delaying the frames after a slow one (the catch-up) by its own schedule put them late for their refreshes.
+    // Where the game turns its limiter off (loading screens, some menus) this one caps the frames again (they ran
+    // uncapped: ~100 fps on a Thor, frames the screen never showed).
+    if (dsr::LimiterPacedRecently())
+        next = now;
+    else if (next > now)
         std::this_thread::sleep_until(next);
     else if (now - next > frame * 4)
         next = now;  // fell behind (loading): resync instead of bursting
@@ -521,7 +719,13 @@ void QueuePresentTexture(void* queue, void* window, int index) {
     static uint64_t presents[2] = {0, 0};
     GpuWait(presents[0]);
     presents[0] = presents[1];
-    presents[1] = GpuEnqueue([tex] { GetBackend().Present(tex); });
+    const int64_t fs = dsr::LastFrameStartNs(), gp = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                          std::chrono::steady_clock::now().time_since_epoch()).count();
+    const int64_t slot = dsr::LastFrameSlotNs();
+    presents[1] = GpuEnqueue([tex, fs, gp, slot] {
+        GetBackend().NoteGamePresent(fs, gp, slot);
+        GetBackend().Present(tex);
+    });
     NoteWindowTexturePresent(window, index, presents[1]);
 
     static uint64_t frames_at_report = 0;
@@ -540,6 +744,25 @@ void QueuePresentTexture(void* queue, void* window, int index) {
                  wait_present, wait_sync, dsr::FrameRateNow(), dsr::GetRuntime().config.dynamic_fps ? " (auto)" : "");
         ft_sum = ft_max = step_sum = 0;
         ft_n = ft_hitches = 0;
+        if (const uint64_t sets = g_set_shaders.exchange(0)) {
+            const uint64_t again = g_set_shaders_again.exchange(0);
+            std::string most;
+            {
+                std::lock_guard<std::mutex> lk(g_set_shaders_mutex);
+                std::vector<std::pair<uint32_t, uint64_t>> v;
+                for (auto& [a, c] : g_set_shaders_seen)
+                    if (c > 1) v.push_back({c, a});
+                std::sort(v.rbegin(), v.rend());
+                for (size_t i = 0; i < v.size() && i < 4; i++) {
+                    char b[64];
+                    snprintf(b, sizeof(b), "%s@%llx x%u", i ? ", " : "", (unsigned long long)v[i].second, v[i].first);
+                    most += b;
+                }
+            }
+            LOGI(kTag, "shader programs set (nvnProgramSetShaders): %llu in the last 10 s, %llu of them with code set "
+                 "before%s%s", (unsigned long long)sets, (unsigned long long)again, most.empty() ? "" : "; most often: ",
+                 most.c_str());
+        }
         GpuStats s = Stats();
         double f = double(std::max<uint64_t>(1, n - frames_at_report));
         LOGI(kTag,
@@ -603,38 +826,171 @@ bool SubmitTextureFrame(uint64_t addr, std::shared_ptr<const std::vector<uint8_t
     GetBackend().SetTextureFrame(storage, std::move(rgba), w, h);
     return true;
 }
-bool GuestRangeValid(uint64_t addr, size_t size) {
+bool IsWatchedTexture(uint64_t addr, size_t size) {
+    if (!g_watch_count.load(std::memory_order_relaxed)) return false;
+    std::lock_guard<std::mutex> lk(g_watch_mutex);
+    for (const Watched& w : g_watched)
+        if (addr < w.addr + w.size && w.addr < addr + std::max<size_t>(size, 1)) return true;
+    return false;
+}
+
+void CheckWatchedTextures() {
+    if (!g_watch_count.load(std::memory_order_relaxed)) return;
+    static int calls = 0;
+    if (++calls % 30) return;  // twice a second or so
+    std::lock_guard<std::mutex> lk(g_watch_mutex);
+    for (Watched& w : g_watched) {
+        if (!GuestRangeValid(w.addr, w.size)) continue;
+        const uint8_t* p = reinterpret_cast<const uint8_t*>(w.addr);
+        const uint64_t h = HashBytes(p, w.size);
+        if (h == w.hash) continue;
+        w.hash = h;
+        if (++w.changes > 6) continue;
+        uint64_t sum[4] = {};
+        for (size_t i = 0; i + 4 <= w.size; i += 4)
+            for (int c = 0; c < 4; c++) sum[c] += p[i + c];
+        const double n = double(w.size / 4);
+        LOGI(kTag, "face texture diagnostics: memory @%llx changed (change %d): byte means %.1f %.1f %.1f %.1f",
+             (unsigned long long)w.addr, w.changes, sum[0] / n, sum[1] / n, sum[2] / n, sum[3] / n);
+    }
+}
+
+std::atomic<uint64_t> g_range_slow{0}, g_range_outside{0}, g_range_kept{0}, g_range_dropped{0};
+std::atomic<size_t> g_range_merged{0};  // the pools merged into contiguous blocks (last rebuild)
+void TakeGuestRangeStats(uint64_t* slow, uint64_t* outside, size_t* pools, size_t* blocks, uint64_t* added,
+                         uint64_t* removed, uint64_t* evicted) {
+    static uint64_t last_added = 0;
+    const uint64_t a = g_pool_ranges_added.load(std::memory_order_relaxed);
+    *added = a - last_added;
+    last_added = a;
+    *removed = g_pool_removed_stat.exchange(0, std::memory_order_relaxed);
+    *evicted = g_range_evicted.exchange(0, std::memory_order_relaxed);
+    *blocks = g_range_merged.load(std::memory_order_relaxed);
+    *slow = g_range_slow.exchange(0, std::memory_order_relaxed);
+    *outside = g_range_outside.exchange(0, std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lk(g_pool_range_mutex);
+    *pools = g_pool_ranges.size();
+}
+void TakeGuestRangeKeepStats(uint64_t* kept, uint64_t* dropped) {
+    *kept = g_range_kept.exchange(0, std::memory_order_relaxed);
+    *dropped = g_range_dropped.exchange(0, std::memory_order_relaxed);
+}
+// One per thread that checks game memory, kept for the thread's life (a few threads: 320 KB each).
+GuestRangeCache* NewGuestRangeCache() { return new GuestRangeCache(); }
+
+bool GuestRangeValidSlow(uint64_t addr, size_t size, GuestRangeCache* cache) {
+    g_range_slow.fetch_add(1, std::memory_order_relaxed);
     // Called many times per draw (~5% of the render thread with a 4-entry cache and a lock on misses): each
     // thread keeps a copy of the sorted pool list, refreshed only when pools change, and searches it lock-free.
+    // The inline fast path (backend.h) answers repeats inside the pool found last without a call; this fills it.
     struct Range {
         uintptr_t lo, hi;
+        uint64_t version;  // removed under this version (pending)
     };
-    thread_local uint64_t cached_version = 0;
+    thread_local uint64_t cached_version = 0, cached_added = ~uint64_t(0), rebuilt_version = 0;
     thread_local std::vector<Range> ranges;
-    thread_local size_t last = 0;
+    // Memory removed since the list was rebuilt (at rebuilt_version): a destroyed pool neither rebuilds the list
+    // (~6,000 pools, once per pool when the game unloads hundreds at once) nor goes through the whole cache. A
+    // cached entry that no longer matches the version is checked against the removals made since it was found,
+    // when it is next asked for, and carried over or dropped (it was all 16,384 entries per destroyed pool: 691
+    // pools destroyed at once still cost the render thread ~25 ms, Thor 10:21 log). Answers that touch a removed
+    // range rebuild the list first.
+    constexpr size_t kMaxPending = 128;
+    thread_local std::vector<Range> pending;
     if (addr + size < addr) return false;
-    const uint64_t version = g_pool_ranges_version.load(std::memory_order_acquire);
-    if (version != cached_version) {
-        std::lock_guard<std::mutex> lk(g_pool_range_mutex);
-        ranges.clear();
-        for (const auto& [base, sz] : g_pool_ranges) ranges.push_back({base, base + sz});
-        cached_version = g_pool_ranges_version.load(std::memory_order_relaxed);
-        last = 0;
-    }
     const uintptr_t lo = uintptr_t(addr), hi = uintptr_t(addr + size);
-    if (last < ranges.size() && lo >= ranges[last].lo && hi <= ranges[last].hi) return true;
-    // The last pool starting at or below addr.
-    size_t l = 0, r = ranges.size();
-    while (l < r) {
-        const size_t m = (l + r) / 2;
-        if (ranges[m].lo <= lo) l = m + 1;
-        else r = m;
+    auto rebuild = [&] {  // g_pool_range_mutex held
+        cached_added = g_pool_ranges_added.load(std::memory_order_relaxed);
+        ranges.clear();
+        pending.clear();
+        // The game places thousands of pools back to back in a few large heap blocks: touching or overlapping
+        // pools are merged, so one cache entry covers a whole block (a range spanning two adjacent pools is
+        // still inside guest memory the game registered).
+        for (const auto& [base, sz] : g_pool_ranges) {
+            const uintptr_t b = uintptr_t(base), e = uintptr_t(base + sz);
+            if (!ranges.empty() && b <= ranges.back().hi) ranges.back().hi = std::max(ranges.back().hi, e);
+            else ranges.push_back({b, e, 0});
+        }
+        g_range_merged.store(ranges.size(), std::memory_order_relaxed);
+        rebuilt_version = g_pool_ranges_version.load(std::memory_order_relaxed);
+    };
+    const uint64_t version = g_pool_ranges_version.load(std::memory_order_acquire);
+    const uint64_t added = g_pool_ranges_added.load(std::memory_order_acquire);
+    if (version != cached_version || added != cached_added) {
+        std::lock_guard<std::mutex> lk(g_pool_range_mutex);
+        const uint64_t now_version = g_pool_ranges_version.load(std::memory_order_relaxed);
+        bool full = !cached_version || g_pool_ranges_added.load(std::memory_order_relaxed) != cached_added ||
+                    now_version < cached_version || now_version - cached_version >= kRemovedLog;
+        for (uint64_t v = cached_version + 1; !full && v <= now_version; v++) {
+            const RemovedRange& rr = g_removed_log[v % kRemovedLog];
+            if (rr.version != v || pending.size() >= kMaxPending) full = true;
+            else pending.push_back({rr.lo, rr.hi, v});
+        }
+        if (full) rebuild();
+        cached_version = now_version;
     }
-    if (l == 0) return false;
-    const Range& p = ranges[l - 1];
-    if (hi > p.hi) return false;
-    last = l - 1;
-    return true;
+    // A cached entry found under an older version, covering the question: still valid if none of the memory
+    // removed since then overlaps it.
+    const unsigned slot = GuestRangeCache::Slot(lo);
+    if (cache->hi[slot] && lo >= cache->lo[slot] && hi <= cache->hi[slot] &&
+        int32_t(cache->version[slot] - uint32_t(rebuilt_version)) >= 0) {
+        const uint32_t found = cache->version[slot];
+        bool overlap = false;
+        for (const Range& d : pending)
+            if (int32_t(uint32_t(d.version) - found) > 0 && d.lo < cache->hi[slot] && d.hi > cache->lo[slot]) {
+                overlap = true;
+                break;
+            }
+        if (!overlap) {
+            cache->version[slot] = uint32_t(cached_version);
+            g_range_kept.fetch_add(1, std::memory_order_relaxed);
+            return true;
+        }
+        cache->hi[slot] = 0;
+        g_range_dropped.fetch_add(1, std::memory_order_relaxed);
+    }
+    for (int attempt = 0; attempt < 2; attempt++) {
+        // The last pool starting at or below addr.
+        size_t l = 0, r = ranges.size();
+        while (l < r) {
+            const size_t m = (l + r) / 2;
+            if (ranges[m].lo <= lo) l = m + 1;
+            else r = m;
+        }
+        if (l == 0 || hi > ranges[l - 1].hi) {
+            g_range_outside.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+        Range p = ranges[l - 1];
+        // Narrow the block to the part between removed ranges; one that overlaps the question means the list is
+        // out of date there: rebuild it and look again.
+        bool touched = false;
+        for (const Range& d : pending) {
+            if (d.hi <= p.lo || d.lo >= p.hi) continue;
+            if (d.hi <= lo) p.lo = std::max(p.lo, d.hi);
+            else if (d.lo >= hi) p.hi = std::min(p.hi, d.lo);
+            else {
+                touched = true;
+                break;
+            }
+        }
+        if (touched) {
+            if (attempt == 0) {
+                std::lock_guard<std::mutex> lk(g_pool_range_mutex);
+                rebuild();
+                cached_version = g_pool_ranges_version.load(std::memory_order_relaxed);
+                continue;
+            }
+            return false;
+        }
+        if (cache->hi[slot] && cache->version[slot] == uint32_t(cached_version))
+            g_range_evicted.fetch_add(1, std::memory_order_relaxed);
+        cache->lo[slot] = p.lo;
+        cache->hi[slot] = p.hi;
+        cache->version[slot] = uint32_t(cached_version);
+        return true;
+    }
+    return false;
 }
 
 TexRef MakeTexRef(const void* nvn_texture) {

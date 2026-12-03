@@ -29,6 +29,7 @@
 #include <unordered_map>
 
 #include "common/log.h"
+#include "common/profiler.h"
 #include "hle/os/heap.h"
 #include "hle/registry.h"
 #include "runtime/runtime.h"
@@ -223,12 +224,19 @@ HLE_FUNC(_ZNSt3__16chrono12system_clock3nowEv, int64_t, cxx_system_now, ()) {
     clock_gettime(CLOCK_REALTIME, &ts);
     return int64_t(ts.tv_sec) * 1'000'000 + ts.tv_nsec / 1000;
 }
+// Stutter diagnostics (profiler::NoteWait): the game's waits in libc++, timed per thread.
+static void NoteWaitSince(const char* kind, std::chrono::steady_clock::time_point t0) {
+    dsr::profiler::NoteWait(kind, std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                      std::chrono::steady_clock::now() - t0).count());
+}
 HLE_FUNC(_ZNSt3__111this_thread9sleep_forERKNS_6chrono8durationIxNS_5ratioILl1ELl1000000000EEEEE, void,
          cxx_sleep_for, (const int64_t* ns)) {
     if (*ns <= 0) return;
+    const auto t0 = std::chrono::steady_clock::now();
     timespec ts{time_t(*ns / 1'000'000'000), long(*ns % 1'000'000'000)};
     while (nanosleep(&ts, &ts) == -1 && errno == EINTR) {
     }
+    NoteWaitSince("std::this_thread::sleep_for", t0);
 }
 
 // ---- std::mutex / recursive_mutex / condition_variable ---------------------------------------------
@@ -283,7 +291,13 @@ struct GuestUniqueLock {
 };
 }  // namespace
 
-HLE_FUNC(_ZNSt3__15mutex4lockEv, void, cxx_mutex_lock, (void* m)) { Mutexes().Get(m)->lock(); }
+HLE_FUNC(_ZNSt3__15mutex4lockEv, void, cxx_mutex_lock, (void* m)) {
+    std::mutex* hm = Mutexes().Get(m);
+    if (hm->try_lock()) return;
+    const auto t0 = std::chrono::steady_clock::now();
+    hm->lock();
+    NoteWaitSince("std::mutex (held by another thread)", t0);
+}
 HLE_FUNC(_ZNSt3__15mutex6unlockEv, void, cxx_mutex_unlock, (void* m)) { Mutexes().Get(m)->unlock(); }
 HLE_FUNC(_ZNSt3__15mutexD1Ev, void, cxx_mutex_dtor, (void* m)) { Mutexes().Erase(m); }
 
@@ -299,7 +313,9 @@ HLE_FUNC(_ZNSt3__118condition_variableD1Ev, void, cxx_cv_dtor, (void* cv)) { Con
 HLE_FUNC(_ZNSt3__118condition_variable4waitERNS_11unique_lockINS_5mutexEEE, void, cxx_cv_wait,
          (void* cv, GuestUniqueLock* lk)) {
     std::unique_lock<std::mutex> hl(*Mutexes().Get(lk->mutex), std::adopt_lock);
+    const auto t0 = std::chrono::steady_clock::now();
     CondVars().Get(cv)->wait(hl);
+    NoteWaitSince("std::condition_variable", t0);
     hl.release();
 }
 HLE_FUNC(
@@ -308,7 +324,9 @@ HLE_FUNC(
     std::unique_lock<std::mutex> hl(*Mutexes().Get(lk->mutex), std::adopt_lock);
     auto tp = std::chrono::system_clock::time_point(
         std::chrono::duration_cast<std::chrono::system_clock::duration>(std::chrono::nanoseconds(abs_ns_since_epoch)));
+    const auto t0 = std::chrono::steady_clock::now();
     CondVars().Get(cv)->wait_until(hl, tp);
+    NoteWaitSince("std::condition_variable (timed)", t0);
     hl.release();
 }
 

@@ -12,6 +12,8 @@
 #include <mutex>
 #include <thread>
 
+#include "common/platform.h"
+
 #if defined(__linux__)
 #include <sched.h>
 #include <unistd.h>
@@ -78,8 +80,12 @@ private:
     void EnsureStarted() {
         if (started_) return;
         started_ = true;
-        const unsigned hw = std::thread::hardware_concurrency();
-        workers_ = hw > 1 ? int(std::min(hw - 1, 6u)) : 0;
+        // Full: every usable CPU but the caller's, at most 6. Light helpers (cpu_scaling; chips with 4 or fewer fast
+        // cores): one per efficiency core (at most 4), kept there, so the game's threads keep the fast cores (on a
+        // 4 + 4 core phone the full pool competed with them and heated the chip).
+        const int hw = dsr::platform::UsableCpus();
+        light_ = dsr::platform::LightHelpers();
+        workers_ = light_ ? std::clamp(dsr::platform::SlowCoreCount(), 1, 4) : hw > 1 ? std::min(hw - 1, 6) : 0;
 #ifdef DSR_POOL_FORCE_WORKERS  // tests only
         workers_ = DSR_POOL_FORCE_WORKERS;
 #endif
@@ -87,13 +93,7 @@ private:
     }
 
     void WorkerMain() {
-#if defined(__linux__)
-        cpu_set_t all;
-        CPU_ZERO(&all);
-        const long n = sysconf(_SC_NPROCESSORS_CONF);
-        for (long c = 0; c < n && c < CPU_SETSIZE; c++) CPU_SET(c, &all);
-        sched_setaffinity(0, sizeof(all), &all);  // best effort
-#endif
+        if (!light_ || !dsr::platform::UseSlowCores()) dsr::platform::UseAllCores();  // best effort
         uint64_t seen = 0;
         for (;;) {
             std::shared_ptr<Batch> b;
@@ -115,6 +115,7 @@ private:
     std::shared_ptr<Batch> batch_;
     uint64_t gen_ = 0;
     bool started_ = false;
+    bool light_ = false;
     int workers_ = 0;
 };
 

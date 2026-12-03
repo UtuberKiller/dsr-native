@@ -11,6 +11,8 @@ namespace dsr::hle::os {
 constexpr int64_t kTickFrequency = 19'200'000;
 int64_t NowNs();                        // CLOCK_MONOTONIC
 int64_t NowTicks();
+// GetSystemTick on a network-polling thread (thread.cpp MarkPoller): naps it now and then.
+void PollerClockRead();
 int64_t TicksToNs(int64_t ticks);
 int64_t NsToTicks(int64_t ns);
 
@@ -42,6 +44,38 @@ template <typename T>
 T& FieldAt(void* base, size_t off) {
     return *reinterpret_cast<T*>(static_cast<uint8_t*>(base) + off);
 }
+
+// ---- diagnostics: what each guest thread waits in (stuck loading screens) ------------------------
+// The nn::os wait functions note what they were called for and from where (a few stores, no clock read); the
+// points that actually block (futex waits, host condition variables, sleeps) mark the thread blocked with the
+// time. DumpGuestThreads logs every guest thread: blocked for how long, in what, called from where.
+void NoteWaitCall(const char* kind, const void* obj, uintptr_t ret, uintptr_t frame);
+void NoteBlocked(bool blocked);
+struct BlockedScope {
+    BlockedScope() { NoteBlocked(true); }
+    ~BlockedScope() { NoteBlocked(false); }
+};
+void DumpGuestThreads(const char* why);
+// Who woke what (stuck loading screens: a thread asleep on an object nobody signalled, or one that was signalled and
+// slept on): every release / signal / broadcast / send notes the object, the caller and the thread (a fixed table,
+// a few relaxed stores). Polls (Try*, zero timeouts, GetCurrentSemaphoreCount) are counted by object and caller:
+// what a thread that is running but getting nowhere keeps checking. DumpGuestThreads prints both.
+void NoteSignal(const void* obj, uintptr_t ret);
+// Stalled loading screens (issue #134): wakes, once, every guest thread asleep in WaitConditionVariable for at least
+// min_blocked_ns (a broadcast on its condition variable). Harmless: a condition variable's waiters may wake at any
+// time and re-check what they wait for. Returns how many threads; logs each.
+int KickConditionVariableSleepers(int64_t min_blocked_ns);
+void NotePoll(const void* obj, const char* kind, uintptr_t ret, bool hit);
+#define DSR_NOTE_SIGNAL(obj) \
+    ::dsr::hle::os::NoteSignal(obj, reinterpret_cast<uintptr_t>(__builtin_return_address(0)))
+#define DSR_NOTE_POLL(obj, kind, hit) \
+    ::dsr::hle::os::NotePoll(obj, kind, reinterpret_cast<uintptr_t>(__builtin_return_address(0)), hit)
+// The calling guest thread's name (null on host threads the game never saw).
+const char* CurrentThreadName();
+// In an HLE function the guest calls directly: its return address, and the caller's frame record (saved x29).
+#define DSR_NOTE_WAIT(kind, obj)                                                                    \
+    ::dsr::hle::os::NoteWaitCall(kind, obj, reinterpret_cast<uintptr_t>(__builtin_return_address(0)), \
+                                 *static_cast<const uintptr_t*>(__builtin_frame_address(0)))
 
 // ---- threads ------------------------------------------------------------------------------------
 using GuestThread = void;  // nn::os::ThreadType (opaque, 0x1C0 bytes on SDK 4.x)

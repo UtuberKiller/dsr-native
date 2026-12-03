@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 // The NVN front end (null_driver.cpp + commands.cpp) records what the game asks for into host command
 // lists; a Backend executes them. On Android the backend is Vulkan (vk_backend.cpp); elsewhere it is a
 // null backend that only counts, so the recorder can be unit-tested on any host.
@@ -164,6 +165,11 @@ public:
     virtual void Execute(const CmdList& cmds) = 0;
     // Show the window texture (null ref: nothing rendered yet).
     virtual void Present(const TexRef& texture) = 0;
+    // Before Present, on the render thread: when the game's frame started and when it presented (steady ns), for
+    // the late-frame diagnostics.
+    // frame_slot_ns: the display refresh the frame limiter paced the frame on (0: not on the grid), read on the game
+    // thread with the frame start (the render thread runs up to two frames behind).
+    virtual void NoteGamePresent(int64_t /*frame_start_ns*/, int64_t /*present_ns*/, int64_t /*frame_slot_ns*/) {}
     virtual const char* Name() const = 0;
     // Diagnostics: capture a frame `delay_s` seconds from now (e.g. during a video). Thread-safe.
     virtual void RequestCapture(int /*delay_s*/) {}
@@ -183,11 +189,50 @@ Backend* CreatePlatformBackend();       // Vulkan on Android, null elsewhere
 // Lookups provided by null_driver.cpp.
 TexRef MakeTexRef(const void* nvn_texture);
 TexRef WindowTexture(const void* nvn_window, int index);
-// True if [addr, addr+size) lies inside one registered NVN memory pool (safe to read).
-bool GuestRangeValid(uint64_t addr, size_t size);
+// True if [addr, addr+size) lies inside one registered NVN memory pool (safe to read). Called many times per draw
+// (8% of the render thread as a call): inline, a repeat inside the pool found last on this thread is answered
+// without a call; the rest goes to GuestRangeValidSlow (null_driver.cpp), which refills that cache.
+extern std::atomic<uint64_t> g_pool_ranges_version;
+// The pools found on this thread, by address: a direct-mapped table keyed by the address's 4 KB page. The game
+// registers ~6,000 separate pools, many smaller than 64 KB: with 64 KB keys, pools sharing a block kept
+// replacing each other's entry (~1.1 million misses per 10 s, nearly all of them replacements). Each entry holds
+// its whole pool and the pool-list version it was found under (a destroyed pool invalidates every entry at once
+// without clearing the table). Allocated on a thread's first check (320 KB).
+struct GuestRangeCache {
+    static constexpr int kEntries = 16384;
+    static constexpr unsigned kShift = 12;
+    static unsigned Slot(uintptr_t a) { return unsigned((a >> kShift) ^ (a >> (kShift + 14))) & (kEntries - 1); }
+    uintptr_t lo[kEntries] = {}, hi[kEntries] = {};
+    uint32_t version[kEntries] = {};
+};
+bool GuestRangeValidSlow(uint64_t addr, size_t size, GuestRangeCache* cache);
+// Diagnostics since the last call: slow-path lookups, how many were outside every pool, pools registered,
+// pools created / destroyed, cache entries replaced by another pool's.
+void TakeGuestRangeStats(uint64_t* slow, uint64_t* outside, size_t* pools, size_t* blocks, uint64_t* added,
+                         uint64_t* removed, uint64_t* evicted);
+// Cached entries carried over / dropped when pools were destroyed (only those overlapping them are dropped).
+void TakeGuestRangeKeepStats(uint64_t* kept, uint64_t* dropped);
+GuestRangeCache* NewGuestRangeCache();
+inline bool GuestRangeValid(uint64_t addr, size_t size) {
+    static thread_local GuestRangeCache* cache = nullptr;
+    if (__builtin_expect(!cache, 0)) cache = NewGuestRangeCache();
+    const uintptr_t lo = uintptr_t(addr), hi = uintptr_t(addr + size);
+    if (hi >= lo) {
+        const unsigned i = GuestRangeCache::Slot(lo);
+        if (lo >= cache->lo[i] && hi <= cache->hi[i] &&
+            cache->version[i] == uint32_t(g_pool_ranges_version.load(std::memory_order_acquire)))
+            return true;
+    }
+    return GuestRangeValidSlow(addr, size, cache);
+}
 // Hands a linear RGBA8 picture (w x h, tightly packed) to the backend as the new contents of a texture:
 // `addr` is the texture's storage address or an NVNtexture object pointer. False if no such RGBA8 texture.
 bool SubmitTextureFrame(uint64_t addr, std::shared_ptr<const std::vector<uint8_t>> rgba, int w, int h);
+// Diagnostics for the player's face texture (128x128 RGBA8: all zero here, the head looks dark): such
+// textures are watched from their creation. IsWatchedTexture: does [addr, addr + size) overlap one.
+// CheckWatchedTextures (render thread, each list) logs when the game memory under one changes.
+bool IsWatchedTexture(uint64_t addr, size_t size = 1);
+void CheckWatchedTextures();
 
 // Per-frame statistics, reported every 10 s by the present path.
 struct GpuStats {

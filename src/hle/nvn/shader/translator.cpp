@@ -530,7 +530,7 @@ private:
         if (addr >= 0x70 && addr < 0x80) {
             const bool first = !position_;
             Id pos = BuiltinVar(&position_, SpvStorageClassOutput, t_v4f_, SpvBuiltInPosition, "gl_Position");
-            if (first) b_.Decorate(pos, SpvDecorationInvariant, {});
+            if (first && !spv::g_safe_spirv) b_.Decorate(pos, SpvDecorationInvariant, {});
             StoreComponent(pos, (addr - 0x70) / 4, f);
             return;
         }
@@ -859,6 +859,39 @@ private:
                 if (!(mask >> c & 1)) continue;
                 if (d != 255) SetF(d++, result);
             }
+            return;
+        }
+        if (!dc && dim == TexDim::D2 && (opt_.manual_filter_mask >> slot & 1)) {
+            // A texture the GPU cannot filter linearly although the game's sampler asks for it (32-bit float on
+            // Adreno: the sky's 640x360 depth copy; nearest sampling made blocky edges, issue #115): the sampler is
+            // point-sampling (Filterable), and the four nearest texels are blended here, as the hardware would.
+            // Only for textures with one mip level (vk_backend), so level 0 is the one sampled.
+            b_.Capability(SpvCapabilityImageQuery);
+            Id img = b_.OpResult(SpvOpImage, tex_image_type_[slot], {image});
+            Id size_any = b_.OpResult(SpvOpImageQuerySizeLod, array ? t_v3i_ : t_v2i_, {img, b_.ConstInt(0)});
+            Id fsx = b_.OpResult(SpvOpConvertSToF, t_f32_, {b_.OpResult(SpvOpCompositeExtract, t_i32_, {size_any, 0})});
+            Id fsy = b_.OpResult(SpvOpConvertSToF, t_f32_, {b_.OpResult(SpvOpCompositeExtract, t_i32_, {size_any, 1})});
+            Id tx = b_.OpResult(SpvOpFSub, t_f32_, {b_.OpResult(SpvOpFMul, t_f32_, {comps[0], fsx}), b_.ConstFloat(0.5f)});
+            Id ty = b_.OpResult(SpvOpFSub, t_f32_, {b_.OpResult(SpvOpFMul, t_f32_, {comps[1], fsy}), b_.ConstFloat(0.5f)});
+            Id bx = b_.Glsl(t_f32_, G::kFloor, {tx}), by = b_.Glsl(t_f32_, G::kFloor, {ty});
+            Id wx = b_.OpResult(SpvOpFSub, t_f32_, {tx, bx}), wy = b_.OpResult(SpvOpFSub, t_f32_, {ty, by});
+            Id s[4];
+            for (int k = 0; k < 4; k++) {
+                const float dx = (k & 1) ? 1.5f : 0.5f, dy = (k & 2) ? 1.5f : 0.5f;
+                Id cu = b_.OpResult(SpvOpFDiv, t_f32_, {b_.OpResult(SpvOpFAdd, t_f32_, {bx, b_.ConstFloat(dx)}), fsx});
+                Id cv = b_.OpResult(SpvOpFDiv, t_f32_, {b_.OpResult(SpvOpFAdd, t_f32_, {by, b_.ConstFloat(dy)}), fsy});
+                Id ck = layer ? b_.OpResult(SpvOpCompositeConstruct, t_v3f_, {cu, cv, layer})
+                              : b_.OpResult(SpvOpCompositeConstruct, t_v2f_, {cu, cv});
+                std::vector<uint32_t> a = {image, ck, uint32_t(SpvImageOperandsLodMask | offset_operand_mask),
+                                           b_.ConstFloat(0.0f)};
+                if (offset_operand_mask) a.push_back(offset);
+                s[k] = b_.OpResult(SpvOpImageSampleExplicitLod, t_v4f_, a);
+            }
+            Id wxv = b_.OpResult(SpvOpCompositeConstruct, t_v4f_, {wx, wx, wx, wx});
+            Id wyv = b_.OpResult(SpvOpCompositeConstruct, t_v4f_, {wy, wy, wy, wy});
+            Id top = b_.Glsl(t_v4f_, G::kFMix, {s[0], s[1], wxv});
+            Id bottom = b_.Glsl(t_v4f_, G::kFMix, {s[2], s[3], wxv});
+            WriteMasked(dest, mask, b_.Glsl(t_v4f_, G::kFMix, {top, bottom, wyv}));
             return;
         }
         const bool implicit = stage_ == Stage::Fragment && (lod_mode == 0 || lod_mode == 2 || lod_mode == 6);
